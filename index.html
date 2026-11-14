@@ -2178,7 +2178,6 @@ async function save(){
     await window._setDoc(window._doc(window._db,'moss_config','main'), {
       categories: JSON.stringify(categories),
       cfg: JSON.stringify(cfg),
-      pwd: adminPwd,
       lastUpdated: window._serverTimestamp ? window._serverTimestamp() : Date.now(),
     });
     showSyncStatus('saved');
@@ -2423,6 +2422,17 @@ function showSyncStatus(state){
   else if(state==='error'){ el.textContent='⚠ Error al guardar'; el.style.color='var(--red)'; }
 }
 
+// Datos privados (proveedores): se cargan sólo con sesión de admin
+async function loadAdminData(){
+  if(!window._fbReady) return;
+  try {
+    const provTelasSnap = await window._getDocs(window._collection(window._db,'sf_prov_telas'));
+    sfProvTelas=[];provTelasSnap.forEach(d=>sfProvTelas.push({id:d.id,...d.data()}));
+    const provSofasSnap = await window._getDocs(window._collection(window._db,'sf_prov_sofas'));
+    sfProvSofas=[];provSofasSnap.forEach(d=>sfProvSofas.push({id:d.id,...d.data()}));
+  } catch(e){ console.warn('[Admin] No se pudieron cargar proveedores:', e); }
+}
+
 async function loadFromFirebase(){
   if(!window._fbReady) return false;
   showSyncStatus('loading');
@@ -2452,10 +2462,8 @@ async function loadFromFirebase(){
     const telasSnap2 = await window._getDocs(window._collection(window._db,'sf_telas'));
     sfTelas=[];telasSnap2.forEach(d=>sfTelas.push({id:d.id,...d.data()}));
     sfTelas.sort((a,b)=>(a.nombre||'').localeCompare(b.nombre||'','es'));
-    const provTelasSnap = await window._getDocs(window._collection(window._db,'sf_prov_telas'));
-    sfProvTelas=[];provTelasSnap.forEach(d=>sfProvTelas.push({id:d.id,...d.data()}));
-    const provSofasSnap = await window._getDocs(window._collection(window._db,'sf_prov_sofas'));
-    sfProvSofas=[];provSofasSnap.forEach(d=>sfProvSofas.push({id:d.id,...d.data()}));
+    // Proveedores: sólo para administración (las reglas de Firestore los protegen).
+    // Se cargan en loadAdminData() después de iniciar sesión.
     window._sfDataLoaded = true;
 
     // localStorage not used — Firebase is single source of truth
@@ -2635,6 +2643,7 @@ async function doGoogleLogin(){
       document.getElementById('btn-new-product').style.display='flex';
       const bpa=document.getElementById('btn-price-adj');if(bpa)bpa.style.display='';
       document.getElementById('admin-email').textContent = email;
+      await loadAdminData();
       if(window._pv){showView(window._pv);window._pv=null;}
       toast('Sesión iniciada como ' + email);
     } else {
