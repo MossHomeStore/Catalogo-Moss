@@ -40,6 +40,7 @@ window._db = db;
 window._fbReady = true;
 const fns = getFunctions(app);
 window._publishToWooFn = httpsCallable(fns, 'publishProductToWoo');
+window._analizarAhoraFn = httpsCallable(fns, 'analizarAhora', { timeout: 540000 });
 window._collection = collection;
 window._getDocs = getDocs;
 window._doc = doc;
@@ -934,6 +935,7 @@ html, body{ max-width:100%; overflow-x:clip; }
     <button class="nav-tab" onclick="showView('admin')">Gestión</button>
     <button class="nav-tab" id="nav-import" onclick="showView('import')">Importar</button>
     <button class="nav-tab" id="nav-sofas" onclick="showView('sofas')">Sofás</button>
+    <button class="nav-tab" onclick="showView('reels')">Reels</button>
     <button class="nav-tab" onclick="showView('settings')">Config.</button>
   </div>
   <div style="display:flex;align-items:center;gap:10px;margin-left:auto;">
@@ -1538,6 +1540,18 @@ html, body{ max-width:100%; overflow-x:clip; }
       </div>
     </div>
 
+    <div id="view-reels" style="display:none;">
+      <div style="padding:24px 28px;max-width:900px;margin:0 auto;">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:16px;">
+          <h2 style="font-family:'Cormorant Garamond',serif;font-size:26px;color:var(--espresso);margin-right:auto;">Reels de referencia</h2>
+          <select id="reels-semana" onchange="renderReels(this.value)" style="padding:7px 10px;border:1px solid var(--border);border-radius:8px;font-family:inherit;"></select>
+          <label style="font-size:12px;color:var(--driftwood);display:flex;align-items:center;gap:4px;"><input type="checkbox" id="reels-rehacer"> re-analizar ya vistos</label>
+          <button id="reels-btn-analizar" class="btn-primary" onclick="reelsAnalizarAhora()">Analizar ahora</button>
+        </div>
+        <p style="font-size:12px;color:var(--driftwood);margin:-8px 0 16px;">Se actualiza solo cada lunes a las 7:00. Ideas generadas por Claude a partir de los reels con mejor rendimiento de otras marcas.</p>
+        <div id="reels-lista"></div>
+      </div>
+    </div>
     <div id="view-settings" style="display:none;">
       <div class="content-title" style="margin-bottom:20px;">Configuración</div>
       <div class="settings-wrap">
@@ -2686,7 +2700,7 @@ async function logout(){
 function changePwd(){ toast('La autenticación es por Google — no se usa contraseña'); }
 
 function showView(v){
-  ['catalog','admin','import','sofas','settings'].forEach(x=>{
+  ['catalog','admin','import','sofas','settings','reels'].forEach(x=>{
     const el=document.getElementById('view-'+x);
     if(el) el.style.display=x===v?'block':'none';
   });
@@ -2715,6 +2729,7 @@ function showView(v){
   document.getElementById('sidebar').style.display=v==='catalog'?'':'none';
   if(v==='admin') renderAdmin();
   if(v==='settings') renderSettings();
+  if(v==='reels') renderReels();
 }
 
 function renderCats(){let html=`<div class="cat-item ${currentCat==='all'?'active':''}" onclick="filterCat('all')"><span>Todos los productos</span><span class="cat-count">${products.length}</span></div>`;const sortedCats=[...categories].sort((a,b)=>a.localeCompare(b,"es"));sortedCats.forEach(c=>{const n=products.filter(p=>p.cat===c).length;html+=`<div class="cat-item ${currentCat===c?'active':''}" onclick="filterCat('${c.replace(/'/g,"\\'")}')"><span>${c}</span><span class="cat-count">${n}</span></div>`;});document.getElementById('cat-list').innerHTML=html;const sel=document.getElementById('f-cat');if(sel)sel.innerHTML=sortedCats.map(c=>`<option value="${c}">${c}</option>`).join('');}
@@ -7109,6 +7124,68 @@ function duplicateProduct(id){
   try{ document.getElementById('f-sku').value = autoSku(src.cat); }catch(e){ document.getElementById('f-sku').value = ''; }
   setTimeout(() => { try{ nm.focus(); }catch(e){} }, 120);
   toast('Copia lista: poné el nombre y subí las fotos nuevas');
+}
+
+// ===== REELS (ayudantes de Instagram) =====
+function rlEsc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+let rlSemanas=[];
+async function renderReels(semanaElegida){
+  const box=document.getElementById('reels-lista');
+  const sel=document.getElementById('reels-semana');
+  if(!isAdmin){ box.innerHTML='<p>Iniciá sesión para ver los reels.</p>'; return; }
+  box.innerHTML='<p style="color:var(--driftwood)">Cargando…</p>';
+  try{
+    const snap=await window._getDocs(window._collection(window._db,'semanas'));
+    rlSemanas=[];snap.forEach(d=>rlSemanas.push({id:d.id,...d.data()}));
+    rlSemanas.sort((a,b)=>b.id.localeCompare(a.id));
+    if(!rlSemanas.length){ box.innerHTML='<p>Todavía no hay informes. Tocá “Analizar ahora”.</p>'; sel.innerHTML=''; return; }
+    const sem=semanaElegida||rlSemanas[0].id;
+    sel.innerHTML=rlSemanas.map(s=>`<option value="${rlEsc(s.id)}" ${s.id===sem?'selected':''}>Semana ${rlEsc(s.id)}</option>`).join('');
+    const ids=(rlSemanas.find(s=>s.id===sem)||{}).reels||[];
+    const items=[];
+    for(const id of ids){
+      const d=await window._fbGetDoc(window._doc(window._db,'reels',id));
+      if(d.exists()) items.push(d.data());
+    }
+    items.sort((a,b)=>(b.puntaje||0)-(a.puntaje||0));
+    box.innerHTML=items.map(rlTarjeta).join('')||'<p>Sin reels en esta semana.</p>';
+  }catch(e){
+    console.error('[Reels]',e);
+    box.innerHTML='<p style="color:var(--red)">No se pudo cargar: '+rlEsc(e.message)+'</p>';
+  }
+}
+function rlTarjeta(it){
+  const a=it.analisis||{}, idea=a.idea_moss||{};
+  const escenas=(idea.escenas||[]).map(e=>`<tr><td>${rlEsc(e.seg)}</td><td>${rlEsc(e.visual)}</td><td>${rlEsc(e.texto_pantalla)}</td><td>${rlEsc(e.voz)}</td></tr>`).join('');
+  const conf=(a.confianza||'').toLowerCase();
+  const colConf=conf==='alta'?'#3d7a4f':conf==='media'?'#a07a2c':'#9a5a4a';
+  return `<section style="background:var(--white);border:1px solid var(--border);border-radius:10px;padding:16px;margin:0 0 16px;">
+  <div style="font-size:12px;color:var(--driftwood)"><a href="${rlEsc(it.link)}" target="_blank" rel="noopener" style="color:var(--walnut)">@${rlEsc(it.cuenta)}</a> · ${rlEsc(typeof it.vistas==='number'?it.vistas.toLocaleString('es-UY'):'s/d')} vistas · puntaje ${rlEsc(it.puntaje)} · <span style="color:${colConf}">confianza ${rlEsc(a.confianza||'s/d')}</span></div>
+  <h3 style="margin:6px 0 8px;font-size:16px;color:var(--espresso)">${rlEsc(idea.titulo||a.formato||'Sin análisis')}</h3>
+  <p style="margin:0 0 6px"><b>Formato:</b> ${rlEsc(a.formato)}</p>
+  <p style="margin:0 0 6px"><b>Por qué funciona:</b> ${rlEsc(a.por_que_funciona)}</p>
+  <p style="background:var(--sand-light);padding:8px 10px;border-radius:8px;font-weight:500;margin:8px 0">Gancho Moss: ${rlEsc(idea.gancho)}</p>
+  <details><summary style="cursor:pointer;color:var(--walnut)">Guion por escenas</summary>
+    <div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:12px;margin-top:6px">
+      <tr style="text-align:left"><th>Seg</th><th>Visual</th><th>Texto</th><th>Voz</th></tr>${escenas}</table></div></details>
+  <details><summary style="cursor:pointer;color:var(--walnut)">Tomas a grabar / con IA</summary>
+    <p style="margin:6px 0"><b>Grabar:</b> ${rlEsc((idea.tomas_reales_necesarias||[]).join(' · '))}</p>
+    <p style="margin:6px 0"><b>IA:</b> ${rlEsc((idea.tomas_ia_posibles||[]).join(' · '))}</p></details>
+  <details><summary style="cursor:pointer;color:var(--walnut)">Caption</summary><pre style="white-space:pre-wrap;font-family:inherit">${rlEsc(idea.caption)}</pre></details>
+</section>`;
+}
+async function reelsAnalizarAhora(){
+  const btn=document.getElementById('reels-btn-analizar');
+  if(!window._analizarAhoraFn){ toast('Funciones no disponibles aún'); return; }
+  const rehacer=document.getElementById('reels-rehacer').checked;
+  btn.disabled=true; const txt=btn.textContent; btn.textContent='Analizando… (1–3 min)';
+  try{
+    const r=await window._analizarAhoraFn({rehacer});
+    toast(`Listo: ${r.data.analizados} reels analizados`);
+    await renderReels(r.data.semana);
+  }catch(e){
+    console.error('[Reels]',e); toast('Error al analizar: '+(e.message||e));
+  }finally{ btn.disabled=false; btn.textContent=txt; }
 }
 </script>
 </body>
