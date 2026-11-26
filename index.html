@@ -1478,6 +1478,11 @@ html, body{ max-width:100%; overflow-x:clip; }
             <span style="font-size:12px;color:var(--driftwood);" id="sf-factor-hint">Factor global actual: <strong id="sf-factor-global-val"></strong></span>
           </div>
         </div>
+        <div class="form-group">
+          <label class="form-label">Tela para la web <span style="font-size:10px;font-weight:400;text-transform:none;letter-spacing:0;color:var(--driftwood);">(con esta tela se calculan los precios publicados en moss.uy)</span></label>
+          <select class="form-select" id="sf-sofa-telaweb"></select>
+          <div style="font-size:11px;color:var(--driftwood);margin-top:4px;">Se publican los largos 160, 180, 200 y 220 cm. Otras telas, esquinero e isla se cotizan por WhatsApp.</div>
+        </div>
         <div class="form-group"><label class="form-label">Descripción</label><textarea class="form-textarea" id="sf-sofa-desc"></textarea></div>
         <div style="font-family:'Cormorant Garamond',serif;font-size:16px;color:var(--walnut);margin:16px 0 8px;border-top:1px solid var(--sand);padding-top:14px;">Isla (opcional)</div>
         <div class="form-row-2">
@@ -2877,7 +2882,7 @@ async function queueWooSync(p){
   p.images = imgs;
   const sku = String(p.sku || '').trim();
   if(!sku) throw new Error('El producto necesita SKU para sincronizarse con moss.uy');
-  const measures = (p.measures || []).map(m => ({
+  const measures = p.sofaModelId ? sofaWebInfo(p).measures : (p.measures || []).map(m => ({
     name: m.name || 'Medida', w: m.w || 0, h: m.h || 0, d: m.d || 0,
     price: Math.round(calcPrice(p, m, p.madera || (getMaderas()[0] && getMaderas()[0].id) || '') || 0)
   }));
@@ -2952,7 +2957,7 @@ async function publishOneToWoo(p){
 async function publishToWoo(id){
   const p = products.find(x => String(x.id) === String(id));
   if(!p) return;
-  if(!p.measures || !p.measures.length){ toast('Agregá al menos una medida con precio antes de publicar'); return; }
+  if(!p.sofaModelId && (!p.measures || !p.measures.length)){ toast('Agregá al menos una medida con precio antes de publicar'); return; }
   if(window._wooBatch && window._wooBatch.running){ toast('Hay una publicación por lotes en curso'); return; }
   const btn = document.getElementById('woo-btn-'+id);
   const origText = btn ? btn.textContent : '';
@@ -2977,7 +2982,7 @@ window._wooBatch = { running:false, done:0, total:0, current:'', errors:[], fini
 
 function wooBatchCandidates(mode){
   const list = window._adminList || products;
-  return list.filter(p => p && Array.isArray(p.measures) && p.measures.length &&
+  return list.filter(p => p && (p.sofaModelId || (Array.isArray(p.measures) && p.measures.length)) &&
     (mode === 'all' || !(p.wooId || p.wooExport)));
 }
 
@@ -3046,7 +3051,7 @@ function wooEsc(t){
 }
 function wooBatchBarHtml(list){
   const b = window._wooBatch;
-  const withMeasures = list.filter(p => p && Array.isArray(p.measures) && p.measures.length);
+  const withMeasures = list.filter(p => p && (p.sofaModelId || (Array.isArray(p.measures) && p.measures.length)));
   const pending = withMeasures.filter(p => !(p.wooId || p.wooExport)).length;
   const published = withMeasures.length - pending;
   const box = 'display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0 0 12px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--linen-dark);font-size:13px;';
@@ -3082,7 +3087,9 @@ async function publishBatchToWoo(mode){
   const msg = mode === 'all'
     ? 'Se van a actualizar '+targets.length+' producto(s) en moss.uy, pisando precio, descripción, fotos y medidas con lo del catálogo. ¿Continuar?'
     : 'Se van a publicar '+targets.length+' producto(s) nuevos en moss.uy. ¿Continuar?';
-  if(!confirm(msg)) return;
+  const nSofas = targets.filter(p => p.sofaModelId).length;
+  const sofaMsg = nSofas ? '\n\nIncluye '+nSofas+' sofá(s): sus precios se calculan con el dólar de la pantalla de Sofás (hoy 1 USD = $'+sfTc()+'). Si no es el de hoy, cancelá y corregilo primero.' : '';
+  if(!confirm(msg + sofaMsg)) return;
 
   Object.assign(b, { running:true, done:0, total:targets.length, current:'', errors:[], finished:false, mode:mode });
   renderAdmin();
@@ -4326,6 +4333,13 @@ function sfPoblarSelects(){
   const spEl = document.getElementById('sf-sofa-prov');
   if(spEl) spEl.innerHTML = '<option value="">Sin proveedor</option>' +
     sfProvSofas.map(p=>'<option value="'+p.id+'">'+p.nombre+'</option>').join('');
+  const twEl = document.getElementById('sf-sofa-telaweb');
+  if(twEl){
+    const cv = twEl.value;
+    twEl.innerHTML = '<option value="">Sin elegir (el sofá no se publica en la web)</option>' +
+      sfTelas.map(t => '<option value="'+t.id+'">'+t.nombre+'</option>').join('');
+    if(cv) twEl.value = cv;
+  }
   const tpEl = document.getElementById('sf-tela-prov');
   if(tpEl) tpEl.innerHTML = '<option value="">Sin proveedor</option>' +
     sfProvTelas.map(p=>'<option value="'+p.id+'">'+p.nombre+'</option>').join('');
@@ -4435,6 +4449,7 @@ function sfAbrirModalSofa(id){
   document.getElementById('sf-sofa-ancho').value = s?(s.anchoRef||''):'';
   document.getElementById('sf-sofa-factor').value = s?(s.factor||''):'';
   document.getElementById('sf-sofa-desc').value = s?(s.desc||''):'';
+  document.getElementById('sf-sofa-telaweb').value = s?(s.telaWeb||''):'';
   // Show current global factor as hint
   const gv = document.getElementById('sf-factor-global-val');
   if(gv) gv.textContent = '×' + cfg.factor;
@@ -4460,7 +4475,7 @@ async function sfGuardarSofa(){
   const islaL=parseFloat(document.getElementById('sf-sofa-islaLargo').value)||0;
   const islaP=parseFloat(document.getElementById('sf-sofa-islaPrecio').value)||0;
   const islaT=parseFloat(document.getElementById('sf-sofa-islaTela').value)||0;
-  const obj={id:id||sfUid(),nombre:n,proveedor:document.getElementById('sf-sofa-prov').value,largoRef:lr,precioRef:pr,telaRef:tr,anchoRef:ar,factor:isNaN(fv)?null:fv,desc:document.getElementById('sf-sofa-desc').value.trim(),islaLargoRef:islaL,islaPrecioRef:islaP,islaTelaRef:islaT};
+  const obj={id:id||sfUid(),nombre:n,proveedor:document.getElementById('sf-sofa-prov').value,largoRef:lr,precioRef:pr,telaRef:tr,anchoRef:ar,factor:isNaN(fv)?null:fv,desc:document.getElementById('sf-sofa-desc').value.trim(),islaLargoRef:islaL,islaPrecioRef:islaP,islaTelaRef:islaT,telaWeb:document.getElementById('sf-sofa-telaweb').value||''};
   if(id){const i=sfSofas.findIndex(x=>x.id===id);sfSofas[i]=obj;}else sfSofas.push(obj);
   await sfSaveCol(SF_COLS.sofas,[obj]);
   closeModal('sf-modal-sofa');sfRenderAll();toast('Modelo guardado');
@@ -7101,7 +7116,14 @@ function isNacional(p){
   if(p.origen === 'otro') return false;
   return typeof dgKind === 'function' && dgKind(p) === 'fabricado';
 }
-function wooShortLine(p){ return isNacional(p) ? MOSS_FAB_LINE : ''; }
+function wooShortLine(p){
+  if(!isNacional(p)) return '';
+  if(p.sofaModelId){
+    const sofa = sfSofas.find(x => x.id === p.sofaModelId), tela = sofa && sfTelas.find(x => x.id === sofa.telaWeb);
+    if(tela) return MOSS_FAB_LINE + ' · Precios con tela ' + tela.nombre + ' — otras telas, esquinero o isla: consultanos';
+  }
+  return MOSS_FAB_LINE;
+}
 
 // ═════════════════════════════════════════════════════════════════════════════
 // Duplicar un producto: abre el formulario de "Nuevo producto" con todos los datos
@@ -7186,6 +7208,28 @@ async function reelsAnalizarAhora(){
   }catch(e){
     console.error('[Reels]',e); toast('Error al analizar: '+(e.message||e));
   }finally{ btn.disabled=false; btn.textContent=txt; }
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Sofás en moss.uy: producto variable por largo (160/180/200/220 cm), con el precio de la
+// "Tela para la web" elegida en cada modelo. Misma fórmula que el cotizador de sofás (sfCalc):
+// (precio por largo + tela × dólar) × factor, sin funda, redondeado a X900.
+// ═════════════════════════════════════════════════════════════════════════════
+const SOFA_WEB_LARGOS = [160, 180, 200, 220];
+function sofaWebInfo(p){
+  const sofa = sfSofas.find(x => x.id === p.sofaModelId);
+  if(!sofa) throw new Error('No se encontró el modelo de sofá de "' + (p.name || '') + '"');
+  const tela = sfTelas.find(x => x.id === sofa.telaWeb);
+  if(!tela) throw new Error('Elegí la "Tela para la web" en el modelo "' + sofa.nombre + '" (Sofás → Modelos → Editar)');
+  const tc = sfTc();
+  const f = (sofa.factor && sofa.factor > 0) ? sofa.factor : (cfg.factor || 2);
+  const measures = SOFA_WEB_LARGOS.map(L => {
+    const m = sfCalcModulo(sofa, tela, L, tc);
+    const price = Math.round(sfRedondear((m.precioSofa + m.costoTelaPesos) * f));
+    if(!(price > 0)) throw new Error('El precio calculado para ' + L + ' cm en "' + sofa.nombre + '" no es válido: revisá los datos del modelo y de la tela');
+    return { name: 'Largo ' + L + ' cm', w: 0, h: 0, d: 0, price: price };
+  });
+  return { sofa: sofa, tela: tela, tc: tc, measures: measures };
 }
 </script>
 </body>
