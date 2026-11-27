@@ -2849,6 +2849,7 @@ function renderAdmin(){
         '<button class="btn-sm btn-sm-edit" onclick="openProductModal(\''+p.id+'\')">Editar</button>'+
         '<button class="btn-sm" style="background:var(--linen-dark);border:1px solid var(--border);color:var(--espresso);" onclick="openLabelModal('+p.id+')">🏷️</button>'+
         '<button class="btn-sm" title="Duplicar producto" style="background:var(--linen-dark);border:1px solid var(--border);color:var(--espresso);" onclick="duplicateProduct(\''+p.id+'\')">📋</button>'+
+        '<button class="btn-sm" title="Diagnóstico de fotos" style="background:var(--linen-dark);border:1px solid var(--border);color:var(--espresso);" onclick="diagFotos(\''+p.id+'\')">🔍</button>'+
         '<button class="btn-sm" id="woo-btn-'+p.id+'" style="background:#7f54b3;color:#fff;" onclick="publishToWoo(\''+p.id+'\')">'+((p.wooId||p.wooExport)?'🔄 Actualizar en moss.uy':'🌐 Publicar en moss.uy')+'</button>'+
         (p.wooUrl?'<a href="'+p.wooUrl+'" target="_blank" class="btn-sm" style="background:var(--linen-dark);border:1px solid var(--border);color:var(--espresso);text-decoration:none;">Ver</a>':'')+
         wooStatusHtml(p)+
@@ -7209,6 +7210,42 @@ function sofaWebInfo(p){
     return { name: 'Largo ' + L + ' cm', w: 0, h: 0, d: 0, price: price };
   });
   return { sofa: sofa, tela: tela, tc: tc, measures: measures };
+}
+
+// ═════════════════════════════════════════════════════════════════════════════
+// Diagnóstico de fotos: qué tiene el catálogo y qué se envió a moss.uy (tamaño real de cada archivo).
+// ═════════════════════════════════════════════════════════════════════════════
+function diagImgSize(url){
+  return new Promise(res => { const i = new Image(); i.onload = () => res(i.naturalWidth + ' × ' + i.naturalHeight + ' px'); i.onerror = () => res('no se pudo cargar'); i.src = url; });
+}
+async function diagFotos(id){
+  const p = products.find(x => String(x.id) === String(id)); if(!p) return;
+  let o = document.getElementById('diagf-overlay');
+  if(!o){ o = document.createElement('div'); o.id = 'diagf-overlay'; o.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;overflow:auto;padding:12px;'; document.body.appendChild(o); }
+  o.style.display = 'block';
+  o.innerHTML = '<div style="background:var(--cream,#fff);max-width:720px;margin:0 auto;border-radius:12px;padding:16px;">Revisando fotos…</div>';
+  const kind = u => /\/web_/.test(u) ? 'ORIGINAL (web_)' : (/\/img_/.test(u) ? 'liviana (img_)' : 'otra');
+  const row = async (label, u) => '<tr><td style="padding:3px 8px 3px 0;white-space:nowrap;">' + label + '</td><td style="padding:3px 8px;">' + kind(u) + '</td><td style="padding:3px 0;">' + await diagImgSize(u) + '</td></tr>';
+  const cat = (p.images || []).filter(u => typeof u === 'string' && u.startsWith('http'));
+  const web = (p.imagesWeb || []).filter(x => x && x.w);
+  const sent = (p.wooExport && p.wooExport.payload && p.wooExport.payload.images) || [];
+  let h = '<div style="background:var(--cream,#fff);color:var(--espresso,#222);max-width:720px;margin:0 auto;border-radius:12px;padding:16px;font-size:13px;">';
+  h += '<div style="display:flex;justify-content:space-between;align-items:center;"><b style="font-size:16px;">🔍 Fotos de «' + wooEsc(p.name) + '»</b><button class="btn-sm" onclick="document.getElementById(\'diagf-overlay\').style.display=\'none\'">✕ Cerrar</button></div>';
+  h += '<p style="margin:8px 0;"><b>Catálogo</b> (' + cat.length + ' foto/s) · <b>Con versión para la web</b> (' + web.length + ') · <b>Última vez enviado a moss.uy</b>: ' + (p.wooExport ? new Date(p.wooExport.at).toLocaleString('es-UY') : 'nunca') + '</p>';
+  h += '<div style="font-weight:600;margin-top:8px;">En el catálogo</div><table>';
+  for(let i = 0; i < cat.length; i++) h += await row('Foto ' + (i + 1), cat[i]);
+  h += '</table><div style="font-weight:600;margin-top:8px;">Versión para la web guardada</div><table>';
+  for(let i = 0; i < web.length; i++) h += await row('Foto ' + (i + 1), web[i].w);
+  if(!web.length) h += '<tr><td style="opacity:.7;">Ninguna: la web recibe las mismas fotos livianas del catálogo.</td></tr>';
+  h += '</table><div style="font-weight:600;margin-top:8px;">Lo que se envió a moss.uy</div><table>';
+  for(let i = 0; i < sent.length; i++) h += await row('Foto ' + (i + 1), sent[i]);
+  if(!sent.length) h += '<tr><td style="opacity:.7;">Nada enviado todavía.</td></tr>';
+  h += '</table>';
+  const bad = sent.some(u => !/\/web_/.test(u));
+  h += '<p style="margin-top:10px;padding:8px;border-radius:6px;background:' + (bad || !sent.length ? '#fdecea' : '#e8f5e9') + ';">' +
+    (!sent.length ? 'Todavía no se envió nada.' : (bad ? '⚠ Se envió alguna foto liviana: la web la va a mostrar en baja calidad. Volvé a subir esa foto desde su ficha y reenviá el producto.' :
+    '✔ Todo lo enviado es la versión ORIGINAL. Si en la web se ve mal, el problema está del lado de WordPress (optimizador de imágenes o miniaturas del tema), no del catálogo.')) + '</p></div>';
+  o.innerHTML = h;
 }
 </script>
 </body>
