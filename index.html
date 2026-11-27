@@ -6053,6 +6053,7 @@ async function syncSofasToProducts(){
 
   toast('Sincronizando '+sofasData.length+' sofás...');
 
+  window._sofaPrev = {}; products.forEach(x => { if(x.sofaModelId) window._sofaPrev[x.sofaModelId] = x; });
   // 2. Borrar SOLO productos en moss_products con la categoría seleccionada
   const existingSnap = await window._getDocs(window._collection(window._db,'moss_products'));
   const toDelete = [];
@@ -6066,20 +6067,21 @@ async function syncSofasToProducts(){
   // 3. Crear un producto en moss_products por cada modelo en sf_sofas
   for(const sofa of sofasData){
     const pid = 'sofa_'+sofa.id;
-    const productData = {
+    const prevP = (window._sofaPrev || {})[sofa.id] || {};   // fotos, imagesWeb y vínculo con moss.uy se conservan
+    const productData = Object.assign({}, prevP, {
       id: pid,
       name: sofa.nombre,
       cat: sofaCat,
       sku: 'SF-'+sofa.nombre.toUpperCase().replace(/\s+/g,'-').substring(0,12),
       desc: sofa.desc||'',
       sofaModelId: sofa.id,
-      images: [],
+      images: prevP.images || [],
       measures: [],
       upholstery: true,
       madera: false,
       carp: 0, lust: 0, extra: 0
-    };
-    await window._setDoc(window._doc(window._db,'moss_products',pid), productData);
+    });
+    await window._setDoc(window._doc(window._db,'moss_products',pid), stripUndefinedDeep(productData));
   }
 
   toast('✓ '+sofasData.length+' sofás sincronizados al catálogo');
@@ -6122,42 +6124,12 @@ function spmRemoveImg(i){
 }
 
 async function spmAddImages(input){
+  // Igual que en los demás muebles: compressImage guarda la versión liviana para el catálogo y registra el
+  // original (window._hiRes); al guardar, uploadImagesToStorage sube ambas y la web recibe el original sin tocar.
   const files=[...input.files];
   for(const file of files){
-    // Compress and convert to base64, then upload to Storage
-    const b64 = await new Promise(res=>{
-      const reader=new FileReader();
-      reader.onload=e=>{
-        const img=new Image();
-        img.onload=()=>{
-          const canvas=document.createElement('canvas');
-          const MAX=1200; let w=img.width,h=img.height;
-          if(w>MAX){h=Math.round(h*MAX/w);w=MAX;}
-          if(h>MAX){w=Math.round(w*MAX/h);h=MAX;}
-          canvas.width=w;canvas.height=h;
-          canvas.getContext('2d').drawImage(img,0,0,w,h);
-          res(canvas.toDataURL('image/jpeg',0.75));
-        };
-        img.src=e.target.result;
-      };
-      reader.readAsDataURL(file);
-    });
-    // Upload to Firebase Storage
-    try{
-      const path=`products/${_spmId}/img_${Date.now()}.jpg`;
-      const sref=window._storageRef(window._storage, path);
-      const {uploadString}=await import('https://www.gstatic.com/firebasejs/12.13.0/firebase-storage.js');
-      // Use existing uploadString from window scope
-      const snap = await window._uploadString ? window._uploadString(sref,b64,'data_url') : null;
-      if(snap){
-        const url=await window._getDownloadURL(snap.ref);
-        _spmImgs.push(url);
-      } else {
-        _spmImgs.push(b64);
-      }
-    }catch(e){
-      _spmImgs.push(b64);
-    }
+    const dataUrl = await new Promise(res=>{ const r=new FileReader(); r.onload=e=>res(e.target.result); r.readAsDataURL(file); });
+    _spmImgs.push(await compressImage(dataUrl));
   }
   spmRenderThumbs();
   input.value='';
@@ -6166,11 +6138,17 @@ async function spmAddImages(input){
 async function spmGuardar(){
   const p = products.find(x=>String(x.id)===String(_spmId));
   if(!p) return;
-  p.images = _spmImgs;
+  toast('Subiendo fotos...');
+  let imgs;
+  try{ imgs = await uploadImagesToStorage(p.id, _spmImgs); }
+  catch(e){ console.error(e); toast('No se pudieron subir las fotos: ' + (e.message || e)); return; }
+  mergeImagesWeb(p, imgs);
+  p.images = imgs;
   p.desc = document.getElementById('spm-desc').value.trim();
-  await window._setDoc(window._doc(window._db,'moss_products',String(_spmId)), p);
+  await window._setDoc(window._doc(window._db,'moss_products',String(_spmId)), stripUndefinedDeep(p));
   closeModal('sofa-product-modal');
-  renderCatalog();
+  renderGrid();
+  try{ renderAdmin(); }catch(e){}   // (antes llamaba a renderCatalog(), que no existe)
   // Forzar carga inmediata de imágenes visibles (lazy load no dispara si ya están en viewport)
   setTimeout(()=>{
     document.querySelectorAll('img.lazy[data-src]').forEach(img=>{
@@ -6278,6 +6256,7 @@ async function syncSofasToProductsQuick(){
   if(!confirm('Sincronizar modelos del cotizador con la categoría "'+sofaCat+'" en el catálogo. ¿Continuar?'))return;
   toast('Sincronizando...');
 
+  window._sofaPrev = {}; products.forEach(x => { if(x.sofaModelId) window._sofaPrev[x.sofaModelId] = x; });
   // Borrar productos actuales de esa categoría
   const existingSnap = await window._getDocs(window._collection(window._db,'moss_products'));
   const toDelete = [];
@@ -6290,14 +6269,14 @@ async function syncSofasToProductsQuick(){
   for(const sofa of sfSofas){
     const pid='sofa_'+sofa.id;
     // Preservar imágenes si ya existían
-    const existing = products.find(x=>x.sofaModelId===sofa.id);
-    await window._setDoc(window._doc(window._db,'moss_products',pid),{
+    const existing = (window._sofaPrev || {})[sofa.id] || products.find(x=>x.sofaModelId===sofa.id);
+    await window._setDoc(window._doc(window._db,'moss_products',pid), stripUndefinedDeep(Object.assign({}, existing||{}, {
       id:pid, name:sofa.nombre, cat:sofaCat,
       sku:'SF-'+sofa.nombre.toUpperCase().replace(/\s+/g,'-').substring(0,12),
       desc:sofa.desc||'', sofaModelId:sofa.id,
       images:existing?existing.images||[]:[],
       measures:[], upholstery:true, madera:false, carp:0, lust:0, extra:0
-    });
+    })));
   }
 
   toast('✓ '+sfSofas.length+' sofás sincronizados');
