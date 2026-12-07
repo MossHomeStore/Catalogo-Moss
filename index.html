@@ -2604,7 +2604,7 @@ function calcPrice(p, measure, maderaOverride){
   const matPct = (cfg.matPct||40) / 100;
   // Manual price set → adjust by madera on the carp portion only
   if(m && m.price && m.price > 0){
-    const adjusted = m.price * (1 - matPct + matPct * maderaFactor);
+    const adjusted = m.price * maderaFactor; // maderaFactor ya incluye el % de material (antes se aplicaba dos veces)
     return roundTo90(adjusted);
   }
   // Calculate from costs — apply madera factor to carp only
@@ -3555,7 +3555,7 @@ function showQuoteResult(w,h,d,name,dimLabel,isCustom,refMeasure,maderaOverride)
     const TOL = 5; // ±5cm tolerance per dimension
 
     const usable = (p.measures||[])
-      .map(m => ({ m, price: m.price && m.price > 0 ? m.price : calcPrice(p, m, maderaId) }))
+      .map(m => ({ m, price: m.price && m.price > 0 ? m.price * calcMaderaFactor(maderaId) : calcPrice(p, m, maderaId) }))
       .filter(v => v.m.w > 0 && v.m.h > 0 && v.m.d > 0 && v.price > 0);
 
     if(usable.length === 0){
@@ -3565,7 +3565,7 @@ function showQuoteResult(w,h,d,name,dimLabel,isCustom,refMeasure,maderaOverride)
       // Single variant → square root of volume ratio
       const ref = usable[0].m;
       const volRef = ref.w * ref.h * ref.d;
-      // usable[0].price already includes madera adjustment (recalculated above)
+      // usable[0].price ya incluye el ajuste por madera (también en medidas con precio manual)
       price = usable[0].price * Math.sqrt(volRef > 0 ? (w*h*d) / volRef : 1);
 
     } else {
