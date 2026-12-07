@@ -1631,7 +1631,7 @@ html, body{ max-width:100%; overflow-x:clip; }
         <div class="setting-card">
           <div class="setting-card-title">Sofás en el catálogo</div>
           <p style="font-size:13px;color:var(--driftwood);margin-bottom:14px;line-height:1.6;">
-            Sincroniza los modelos del cotizador de sofás con el catálogo de productos. Borra los sofás existentes en la categoría seleccionada y crea uno por cada modelo.
+            Sincroniza los modelos del cotizador de sofás con el catálogo de productos: crea los nuevos y actualiza los existentes sin perder sus fotos ni su publicación en moss.uy. No borra otros productos de la categoría.
           </p>
           <div class="form-group" style="margin-bottom:12px;">
             <label class="form-label">Categoría de sofás</label>
@@ -6039,53 +6039,55 @@ async function submitOrder(){
 }
 // ───────────────────────────────────────────────────────────────────────────
 
-async function syncSofasToProducts(){
-  const catSel=document.getElementById('sofa-sync-cat');
-  const sofaCat=catSel?catSel.value:'';
-  if(!sofaCat){toast('Seleccioná una categoría primero');return;}
-  if(!confirm('Esto va a borrar los productos actuales en "'+sofaCat+'" y reemplazarlos con los modelos del cotizador. ¿Continuar?'))return;
-  toast('Cargando modelos de sofás...');
+// Sincroniza los modelos del cotizador con el catálogo SIN borrar nada que no corresponda:
+//  · modelo nuevo → crea su ficha (sin fotos);
+//  · modelo existente → se actualiza el nombre y la categoría; conserva SKU, fotos, versión web, descripción propia y vínculo con moss.uy;
+//  · ficha de un modelo que ya no existe en el cotizador → se quita;
+//  · cualquier otro producto de la categoría (que no sea un sofá del cotizador) no se toca.
+async function sofaSyncCore(sofasList, sofaCat){
+  const snap = await window._getDocs(window._collection(window._db,'moss_products'));
+  const prev = {}, orphans = [];
+  const modelIds = new Set(sofasList.map(x => String(x.id)));
+  snap.forEach(d => {
+    const v = d.data();
+    if(v && v.sofaModelId){
+      if(modelIds.has(String(v.sofaModelId))) prev[String(v.sofaModelId)] = v;
+      else orphans.push(d.id);
+    }
+  });
+  let nuevos = 0, actualizados = 0;
+  for(const sofa of sofasList){
+    const pid = 'sofa_' + sofa.id, ex = prev[String(sofa.id)];
+    const data = Object.assign({}, ex || {}, {
+      id: pid, name: sofa.nombre, cat: sofaCat,
+      sku: (ex && ex.sku) || ('SF-' + String(sofa.nombre).toUpperCase().replace(/\s+/g,'-').substring(0,12)),
+      desc: (ex && ex.desc) ? ex.desc : (sofa.desc || ''),
+      sofaModelId: sofa.id,
+      images: (ex && ex.images) || [],
+      measures: [], upholstery: true, madera: false, carp: 0, lust: 0, extra: 0
+    });
+    await window._setDoc(window._doc(window._db,'moss_products',pid), stripUndefinedDeep(data));
+    if(ex) actualizados++; else nuevos++;
+  }
+  for(const did of orphans){ await window._deleteDoc(window._doc(window._db,'moss_products',did)); }
+  return { nuevos, actualizados, quitados: orphans.length };
+}
 
-  // 1. Leer sf_sofas directamente de Firestore (no depender de la variable en memoria)
+async function syncSofasToProducts(){
+  const catSel = document.getElementById('sofa-sync-cat');
+  const sofaCat = catSel ? catSel.value : '';
+  if(!sofaCat){ toast('Seleccioná una categoría primero'); return; }
+  if(!confirm('Se van a crear los sofás nuevos del cotizador en "'+sofaCat+'" y actualizar los existentes. Las fotos, la descripción y la publicación en moss.uy de los sofás que ya están se conservan. Solo se quita la ficha de un sofá si su modelo ya no existe en el cotizador. No se toca ningún otro producto. ¿Continuar?')) return;
+  toast('Cargando modelos de sofás...');
   const sofasSnap = await window._getDocs(window._collection(window._db,'sf_sofas'));
   const sofasData = [];
-  sofasSnap.forEach(d=>sofasData.push({id:d.id,...d.data()}));
-  if(sofasData.length===0){toast('No hay modelos de sofás en el cotizador');return;}
-
-  toast('Sincronizando '+sofasData.length+' sofás...');
-
-  window._sofaPrev = {}; products.forEach(x => { if(x.sofaModelId) window._sofaPrev[x.sofaModelId] = x; });
-  // 2. Borrar SOLO productos en moss_products con la categoría seleccionada
-  const existingSnap = await window._getDocs(window._collection(window._db,'moss_products'));
-  const toDelete = [];
-  existingSnap.forEach(d=>{
-    if(d.data().cat===sofaCat) toDelete.push(d.id);
-  });
-  for(const did of toDelete){
-    await window._deleteDoc(window._doc(window._db,'moss_products',did));
-  }
-
-  // 3. Crear un producto en moss_products por cada modelo en sf_sofas
-  for(const sofa of sofasData){
-    const pid = 'sofa_'+sofa.id;
-    const prevP = (window._sofaPrev || {})[sofa.id] || {};   // fotos, imagesWeb y vínculo con moss.uy se conservan
-    const productData = Object.assign({}, prevP, {
-      id: pid,
-      name: sofa.nombre,
-      cat: sofaCat,
-      sku: 'SF-'+sofa.nombre.toUpperCase().replace(/\s+/g,'-').substring(0,12),
-      desc: sofa.desc||'',
-      sofaModelId: sofa.id,
-      images: prevP.images || [],
-      measures: [],
-      upholstery: true,
-      madera: false,
-      carp: 0, lust: 0, extra: 0
-    });
-    await window._setDoc(window._doc(window._db,'moss_products',pid), stripUndefinedDeep(productData));
-  }
-
-  toast('✓ '+sofasData.length+' sofás sincronizados al catálogo');
+  sofasSnap.forEach(d => sofasData.push({ id: d.id, ...d.data() }));
+  if(sofasData.length === 0){ toast('No hay modelos de sofás en el cotizador'); return; }
+  toast('Sincronizando ' + sofasData.length + ' sofás...');
+  try{
+    const r = await sofaSyncCore(sofasData, sofaCat);
+    toast('✓ Sofás: ' + r.nuevos + ' nuevo(s), ' + r.actualizados + ' actualizado(s), ' + r.quitados + ' quitado(s)');
+  }catch(e){ console.error(e); toast('Error al sincronizar: ' + (e.message || e)); return; }
   await loadFromFirebase();
 }
 
@@ -6247,40 +6249,18 @@ function exportarSinPrecio(){
 
 
 async function syncSofasToProductsQuick(){
-  // Buscar la categoría configurada en Config, o pedir una
   const catSel = document.getElementById('sofa-sync-cat');
   const sofaCat = catSel ? catSel.value : '';
   if(!sofaCat){
     toast('Primero configurá la categoría de sofás en Config → Sofás en el catálogo');
     return;
   }
-  if(!confirm('Sincronizar modelos del cotizador con la categoría "'+sofaCat+'" en el catálogo. ¿Continuar?'))return;
+  if(!confirm('Sincronizar modelos del cotizador con la categoría "'+sofaCat+'": se crean los nuevos y se actualizan los existentes, conservando sus fotos y su publicación en moss.uy. ¿Continuar?')) return;
   toast('Sincronizando...');
-
-  window._sofaPrev = {}; products.forEach(x => { if(x.sofaModelId) window._sofaPrev[x.sofaModelId] = x; });
-  // Borrar productos actuales de esa categoría
-  const existingSnap = await window._getDocs(window._collection(window._db,'moss_products'));
-  const toDelete = [];
-  existingSnap.forEach(d=>{ if(d.data().cat===sofaCat) toDelete.push(d.id); });
-  for(const did of toDelete){
-    await window._deleteDoc(window._doc(window._db,'moss_products',did));
-  }
-
-  // Crear uno por cada modelo actual en sfSofas
-  for(const sofa of sfSofas){
-    const pid='sofa_'+sofa.id;
-    // Preservar imágenes si ya existían
-    const existing = (window._sofaPrev || {})[sofa.id] || products.find(x=>x.sofaModelId===sofa.id);
-    await window._setDoc(window._doc(window._db,'moss_products',pid), stripUndefinedDeep(Object.assign({}, existing||{}, {
-      id:pid, name:sofa.nombre, cat:sofaCat,
-      sku:'SF-'+sofa.nombre.toUpperCase().replace(/\s+/g,'-').substring(0,12),
-      desc:sofa.desc||'', sofaModelId:sofa.id,
-      images:existing?existing.images||[]:[],
-      measures:[], upholstery:true, madera:false, carp:0, lust:0, extra:0
-    })));
-  }
-
-  toast('✓ '+sfSofas.length+' sofás sincronizados');
+  try{
+    const r = await sofaSyncCore(sfSofas, sofaCat);
+    toast('✓ Sofás: ' + r.nuevos + ' nuevo(s), ' + r.actualizados + ' actualizado(s), ' + r.quitados + ' quitado(s)');
+  }catch(e){ console.error(e); toast('Error al sincronizar: ' + (e.message || e)); return; }
   await loadFromFirebase();
 }
 
