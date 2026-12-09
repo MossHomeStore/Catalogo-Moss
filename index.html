@@ -6934,11 +6934,11 @@ function fvCsv(rows){
   const F = window._fv, sep = F.sep;
   const cell = v => { const t = String(v == null ? '' : v).replace(/\r?\n/g,' '); return (t.includes(sep) || t.includes('"')) ? '"' + t.replace(/"/g,'""') + '"' : t; };
   const num = n => String(n).replace('.', sep === ';' ? ',' : '.');   // con ; usamos coma decimal (Excel en español)
-  const head = F.one ? ['Referencia','Familia','Nombre del producto','Medida','Descripcion','Importe de venta sin IVA','IVA %','Precio con IVA']
+  const head = F.one ? ['Referencia','Nombre','Familia.','Tipo','Medida','Importe Venta','Importe Compra','Observaciones']
                      : ['Codigo','Nombre','Categoria','Descripcion','Unidad','Moneda','Precio sin IVA','IVA %','Precio con IVA'];
   const lines = [head.join(sep)];
   rows.forEach(r => lines.push((F.one
-    ? [r.code, r.cat, r.name, r.medida, r.desc, num(r.noIva), num(r.iva), num(r.withIva)]
+    ? [r.code, r.name, r.cat, '', r.medida, '', '', '']   // mismas columnas que el listado de ContaMoney; el precio se carga a mano
     : [r.code, r.name, r.cat, r.desc, 'Un', 'UYU', num(r.noIva), num(r.iva), num(r.withIva)]).map(cell).join(sep)));
   return '﻿' + lines.join('\r\n') + '\r\n';
 }
