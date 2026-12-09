@@ -1819,6 +1819,7 @@ html, body{ max-width:100%; overflow-x:clip; }
           <div class="qr-right">
             <div class="qr-price" id="qr-price"></div>
             <div class="qr-note">precio de lista</div>
+            <div id="qm-iva-admin" style="display:none;font-size:11px;color:var(--driftwood);margin-top:4px;text-align:right;line-height:1.45;"></div>
           </div>
         </div>
 
@@ -2595,6 +2596,16 @@ async function reloadProducts(){
     }
   } catch(e){ console.warn('[Sync] reloadProducts error:', e); }
 }
+// Desglose interno (solo admin): el precio de lista incluye IVA; se muestra neto + IVA.
+function ivaPct(){ const v = window._fv ? Number(window._fv.iva) : NaN; return v >= 0 ? v : 22; }
+function ivaDesglose(price){
+  const pct = ivaPct(), neto = Math.round(price / (1 + pct/100) * 100) / 100;
+  return { pct, neto, iva: Math.round((price - neto) * 100) / 100 };
+}
+function ivaDesgloseHtml(price){
+  const d = ivaDesglose(price), f = n => cfg.currency + ' ' + n.toLocaleString('es-UY', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return '🔒 Sin IVA: <b>' + f(d.neto) + '</b><br>IVA ' + d.pct + '%: <b>' + f(d.iva) + '</b>';
+}
 function calcPrice(p, measure, maderaOverride){
   const m = measure || (p.measures&&p.measures[0]);
   // Determine madera factor
@@ -2663,6 +2674,7 @@ async function doGoogleLogin(){
       const bpa=document.getElementById('btn-price-adj');if(bpa)bpa.style.display='';
       document.getElementById('admin-email').textContent = email;
       await loadAdminData();
+      try{renderGrid();}catch(e){}
       if(window._pv){showView(window._pv);window._pv=null;}
       toast('Sesión iniciada como ' + email);
     } else {
@@ -2687,6 +2699,7 @@ function closeLogin(){
 
 async function logout(){
   isAdmin=false;
+  try{renderGrid();}catch(e){}
   if(window._signOut && window._auth) await window._signOut(window._auth).catch(()=>{});
   // Restore public nav
   document.getElementById('nav-public').style.display='flex';
@@ -2791,7 +2804,7 @@ list.sort((a,b)=>{
   else if(sortBy==='price'){va=calcPrice(a,a.measures&&a.measures[0])||0;vb=calcPrice(b,b.measures&&b.measures[0])||0;}
   if(typeof va==='string') return sortDir==='asc'?va.localeCompare(vb):vb.localeCompare(va);
   return sortDir==='asc'?va-vb:vb-va;
-});if(!list.length){grid.innerHTML=`<div class="empty-state"><div class="empty-icon">🪑</div><div class="empty-title">Sin productos aquí</div><div class="empty-text">${isAdmin?'Agregá un producto con el botón &quot;+ Nuevo producto&quot;':'Consultanos para más información'}</div></div>`;return;}grid.innerHTML=list.map(p=>{const price=calcPrice(p, p.measures&&p.measures[0]);const imgHtml=p.images&&p.images.length?`<div class="card-img-wrap"><img data-src="${p.images[0]}" alt="${p.name}" class="lazy"><div class="img-badge">📷 ${p.images.length}</div></div>`:`<div class="card-no-img"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#bd9479" stroke-width="1.2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></div>`;const ms=p.measures&&p.measures.length?`${p.measures[0].w}×${p.measures[0].h}×${p.measures[0].d} cm`+(p.measures.length>1?` +${p.measures.length-1} medidas`:''):'';const editBtn=isAdmin?`<button class="btn-edit-card" onclick="event.stopPropagation();openProductModal('${p.id}')">✏️</button>`:'';return`<div class="product-card" onclick="openQuote('${p.id}')">${imgHtml}<div class="card-body"><div class="card-cat">${p.cat}${p.upholstery?' · tapizado':''}</div><div class="card-name">${p.name}</div><div class="card-price">${price?fmt(price):'—'}</div><div class="card-dims">${ms}</div>${p.upholstery?'<span class="card-tag">Con tapizado</span>':''}</div><div class="card-footer"><button class="btn-quote" onclick="event.stopPropagation();openQuote('${p.id}')">Cotizar</button>${editBtn}</div></div>`;}).join('');initLazyImages();}
+});if(!list.length){grid.innerHTML=`<div class="empty-state"><div class="empty-icon">🪑</div><div class="empty-title">Sin productos aquí</div><div class="empty-text">${isAdmin?'Agregá un producto con el botón &quot;+ Nuevo producto&quot;':'Consultanos para más información'}</div></div>`;return;}grid.innerHTML=list.map(p=>{const price=calcPrice(p, p.measures&&p.measures[0]);const imgHtml=p.images&&p.images.length?`<div class="card-img-wrap"><img data-src="${p.images[0]}" alt="${p.name}" class="lazy"><div class="img-badge">📷 ${p.images.length}</div></div>`:`<div class="card-no-img"><svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#bd9479" stroke-width="1.2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg></div>`;const ms=p.measures&&p.measures.length?`${p.measures[0].w}×${p.measures[0].h}×${p.measures[0].d} cm`+(p.measures.length>1?` +${p.measures.length-1} medidas`:''):'';const editBtn=isAdmin?`<button class="btn-edit-card" onclick="event.stopPropagation();openProductModal('${p.id}')">✏️</button>`:'';return`<div class="product-card" onclick="openQuote('${p.id}')">${imgHtml}<div class="card-body"><div class="card-cat">${p.cat}${p.upholstery?' · tapizado':''}</div><div class="card-name">${p.name}</div><div class="card-price">${price?fmt(price):'—'}</div>${isAdmin&&price?`<div style="font-size:11px;color:var(--driftwood);margin-top:-2px;">🔒 sin IVA ${cfg.currency} ${ivaDesglose(price).neto.toLocaleString('es-UY',{minimumFractionDigits:2,maximumFractionDigits:2})}</div>`:''}<div class="card-dims">${ms}</div>${p.upholstery?'<span class="card-tag">Con tapizado</span>':''}</div><div class="card-footer"><button class="btn-quote" onclick="event.stopPropagation();openQuote('${p.id}')">Cotizar</button>${editBtn}</div></div>`;}).join('');initLazyImages();}
 
 
 function initLazyImages(){
@@ -2836,7 +2849,7 @@ function renderAdmin(){
       ? '<img src="'+p.images[0]+'" style="width:48px;height:48px;object-fit:cover;border-radius:6px;border:1px solid var(--border);" loading="lazy" alt="">'
       : '<div style="width:48px;height:48px;border-radius:6px;background:var(--linen-dark);display:flex;align-items:center;justify-content:center;font-size:18px;">&#x1FA91;</div>';
     const varSummary=p.measures&&p.measures.length
-      ? p.measures.map(m=>{const mc=(m.carp||0)+(m.lust||0)+(m.extra||0)+(m.tapic||0);const mp=m.price||0;return '<span style="font-size:11px;color:var(--espresso);">'+m.name+': <strong>'+(mp?fmt(mp):(mc?fmt(mc*(p.factor||cfg.factor)):'—'))+'</strong></span>';}).join(' &nbsp;·&nbsp; ')
+      ? p.measures.map(m=>{const mc=(m.carp||0)+(m.lust||0)+(m.extra||0)+(m.tapic||0);const mp=m.price||0;const vv=mp?mp:(mc?roundTo90(mc*(p.factor||cfg.factor)):0);return '<span style="font-size:11px;color:var(--espresso);">'+m.name+': <strong>'+(mp?fmt(mp):(mc?fmt(mc*(p.factor||cfg.factor)):'—'))+'</strong>'+(vv>0?' <span style="color:var(--driftwood);font-size:10px;" title="Sin IVA / IVA">(🔒 '+ivaDesglose(vv).neto.toLocaleString('es-UY',{minimumFractionDigits:2,maximumFractionDigits:2})+' + '+ivaDesglose(vv).iva.toLocaleString('es-UY',{minimumFractionDigits:2,maximumFractionDigits:2})+')</span>':'')+'</span>';}).join(' &nbsp;·&nbsp; ')
       : '<span style="color:#ccc;font-size:11px;">Sin variantes</span>';
     return '<tr>'+
       '<td style="padding:8px;">'+thumb+'</td>'+
@@ -2844,7 +2857,7 @@ function renderAdmin(){
       '<td data-label="Producto" class="fw500">'+p.name+(p.upholstery?'<span class="tag" style="margin-left:6px;">tapizado</span>':'')+'</td>'+
       '<td data-label="Categoría" style="color:var(--driftwood)">'+p.cat+'</td>'+
       '<td data-label="Variantes" style="max-width:260px;">'+varSummary+'</td>'+
-      '<td data-label="Precio" style="color:var(--walnut);font-weight:500;white-space:nowrap;">'+(basePrice?fmt(basePrice):'—')+'</td>'+
+      '<td data-label="Precio" style="color:var(--walnut);font-weight:500;white-space:nowrap;">'+(basePrice?fmt(basePrice)+'<br><span style="font-weight:400;font-size:10px;color:var(--driftwood);">🔒 sin IVA '+ivaDesglose(basePrice).neto.toLocaleString('es-UY',{minimumFractionDigits:2,maximumFractionDigits:2})+'<br>IVA '+ivaDesglose(basePrice).iva.toLocaleString('es-UY',{minimumFractionDigits:2,maximumFractionDigits:2})+'</span>':'—')+'</td>'+
       '<td style="white-space:nowrap;">'+
         '<button class="btn-sm btn-sm-edit" onclick="openProductModal(\''+p.id+'\')">Editar</button>'+
         '<button class="btn-sm" style="background:var(--linen-dark);border:1px solid var(--border);color:var(--espresso);" onclick="openLabelModal('+p.id+')">🏷️</button>'+
@@ -3652,7 +3665,7 @@ function showQuoteResult(w,h,d,name,dimLabel,isCustom,refMeasure,maderaOverride)
 
     price = price > 0 ? price : 0;
   }
-const priceStr=price>0?fmt(price):'—';document.getElementById('qr-product').textContent=p.name;document.getElementById('qr-dims').textContent=(name&&name!==p.name?name+' — ':'')+dimLabel;document.getElementById('qr-price').textContent=priceStr;document.getElementById('qm-result').style.display='flex';document.getElementById('qm-wapp-wrap').style.display='block';const tap=p.upholstery?'\n🧵 *Tapizado:* a elección del cliente':'';const web=MOSS_WEB?`\n🌐 ${MOSS_WEB}`:'';const skuLine=p.sku?`🏷️ *Código:* ${p.sku}\n`:'';const varLabel=name&&name!==p.name?`${name} — `:'';const msg=encodeURIComponent(`*Cotización Moss Home Store*\n─────────────────────\n🪑 *Producto:* ${p.name}\n${skuLine}📐 *Medida:* ${varLabel}${dimLabel}${tap}\n💰 *Precio de lista:* ${priceStr}\n─────────────────────\n💳 Aceptamos tarjetas de crédito\n💵 *10% de descuento* pagando en efectivo o transferencia\n─────────────────────\n📍 ${MOSS_ADDR}\n📸 Instagram: ${MOSS_IG}${web}\n\n_Precio estimado. Sujeto a confirmación de pedido._`);document.getElementById('qm-wapp-link').href=`https://wa.me/?text=${msg}`;}
+const priceStr=price>0?fmt(price):'—';document.getElementById('qr-product').textContent=p.name;document.getElementById('qr-dims').textContent=(name&&name!==p.name?name+' — ':'')+dimLabel;document.getElementById('qr-price').textContent=priceStr;{const ia=document.getElementById('qm-iva-admin');if(ia){if(isAdmin&&price>0){ia.innerHTML=ivaDesgloseHtml(price);ia.style.display='block';}else{ia.style.display='none';ia.innerHTML='';}}}document.getElementById('qm-result').style.display='flex';document.getElementById('qm-wapp-wrap').style.display='block';const tap=p.upholstery?'\n🧵 *Tapizado:* a elección del cliente':'';const web=MOSS_WEB?`\n🌐 ${MOSS_WEB}`:'';const skuLine=p.sku?`🏷️ *Código:* ${p.sku}\n`:'';const varLabel=name&&name!==p.name?`${name} — `:'';const msg=encodeURIComponent(`*Cotización Moss Home Store*\n─────────────────────\n🪑 *Producto:* ${p.name}\n${skuLine}📐 *Medida:* ${varLabel}${dimLabel}${tap}\n💰 *Precio de lista:* ${priceStr}\n─────────────────────\n💳 Aceptamos tarjetas de crédito\n💵 *10% de descuento* pagando en efectivo o transferencia\n─────────────────────\n📍 ${MOSS_ADDR}\n📸 Instagram: ${MOSS_IG}${web}\n\n_Precio estimado. Sujeto a confirmación de pedido._`);document.getElementById('qm-wapp-link').href=`https://wa.me/?text=${msg}`;}
 function copyQuoteTxt(){const prod=document.getElementById('qr-product').textContent;const dims=document.getElementById('qr-dims').textContent;const price=document.getElementById('qr-price').textContent;if(!prod){toast('Seleccioná una medida primero');return;}const p=quoteProduct;const tap=p.upholstery?'\n🧵 Tapizado: a elección del cliente':'';const web=MOSS_WEB?`\n🌐 ${MOSS_WEB}`:'';const skuTxt=p.sku?`🏷️ Código: ${p.sku}\n`:'';const copyProd=quoteProduct?quoteProduct.name:prod;navigator.clipboard.writeText(`*Cotización Moss Home Store*\n─────────────────────\n🪑 Producto: ${copyProd}\n${skuTxt}📐 Medida: ${dims}${tap}\n💰 Precio de lista: ${price}\n─────────────────────\n💳 Aceptamos tarjetas de crédito\n💵 *10% de descuento* pagando en efectivo o transferencia\n─────────────────────\n📍 ${MOSS_ADDR}\n📸 Instagram: ${MOSS_IG}${web}\n\n_Precio estimado. Sujeto a confirmación de pedido._`).then(()=>toast('Cotización copiada al portapapeles'));}
 
 
@@ -6874,7 +6887,7 @@ async function mgUndo(){
 // ═════════════════════════════════════════════════════════════════════════════
 // Exportar artículos para la aplicación de facturación (un artículo por cada medida)
 // ═════════════════════════════════════════════════════════════════════════════
-window._fv = { incl: true, iva: 22, sep: ';', desc: true, res: null };
+window._fv = { incl: true, iva: 22, sep: ';', desc: true, one: true, pick: 'first', caps: true, mname: true, res: null };
 
 function fvSlug(t){ return String(t||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''); }
 function fvBuild(){
@@ -6887,16 +6900,29 @@ function fvBuild(){
     if(!sku){ skipped.push(p.name + ' — sin SKU'); return; }
     if(!p.measures || !p.measures.length){ skipped.push(p.name + ' — sin medidas'); return; }
     const mad = p.madera || (getMaderas()[0] && getMaderas()[0].id) || '';
-    p.measures.forEach(m => {
+    let ms = p.measures;
+    if(F.one){
+      const pr = p.measures.map(m => ({ m, pr: Math.round(calcPrice(p, m, mad) || 0) })).filter(x => x.pr > 0);
+      if(!pr.length){ skipped.push(p.name + ' — sin precio'); return; }
+      let pick = pr[0];
+      if(F.pick === 'min') pick = pr.reduce((a,b) => b.pr < a.pr ? b : a);
+      else if(F.pick === 'max') pick = pr.reduce((a,b) => b.pr > a.pr ? b : a);
+      ms = [pick.m];
+    }
+    ms.forEach(m => {
       const listPrice = Math.round(calcPrice(p, m, mad) || 0);
       if(listPrice <= 0){ skipped.push(p.name + ' ' + (m.name||'') + ' — sin precio'); return; }
-      let code = sku + '-' + (fvSlug([m.w,m.h,m.d].filter(Boolean).join('x')) || fvSlug(m.name) || '1');
+      const dimTxt = [m.w,m.h,m.d].filter(Boolean).join('x');
+      let code = F.one ? sku : sku + '-' + (fvSlug(dimTxt) || fvSlug(m.name) || '1');
       if(seen[code]){ let n = 2; while(seen[code + '-' + n]) n++; code = code + '-' + n; }
       seen[code] = 1;
       const withIva = F.incl ? listPrice : Math.round(listPrice * (1 + iva/100));
       const noIva = F.incl ? Math.round(listPrice / (1 + iva/100) * 100) / 100 : listPrice;
+      let nm = F.one ? (p.name + (F.mname && dimTxt ? ' ' + dimTxt : '')).replace(/\s+/g,' ').trim()
+        : wooOptionLabel(Object.assign({}, m, { name: p.name + ' ' + (m.name && m.name !== 'Medida' ? m.name : '') })).replace(/\s+/g,' ').trim();
+      if(F.caps) nm = nm.toUpperCase();
       rows.push({
-        code, name: wooOptionLabel(Object.assign({}, m, { name: p.name + ' ' + (m.name && m.name !== 'Medida' ? m.name : '') })).replace(/\s+/g,' ').trim(),
+        code, name: nm, medida: dimTxt,
         cat: p.cat || '', desc: F.desc ? plainTextFv(p.desc) : '', noIva, iva, withIva
       });
     });
@@ -6908,9 +6934,12 @@ function fvCsv(rows){
   const F = window._fv, sep = F.sep;
   const cell = v => { const t = String(v == null ? '' : v).replace(/\r?\n/g,' '); return (t.includes(sep) || t.includes('"')) ? '"' + t.replace(/"/g,'""') + '"' : t; };
   const num = n => String(n).replace('.', sep === ';' ? ',' : '.');   // con ; usamos coma decimal (Excel en español)
-  const head = ['Codigo','Nombre','Categoria','Descripcion','Unidad','Moneda','Precio sin IVA','IVA %','Precio con IVA'];
+  const head = F.one ? ['Referencia','Familia','Nombre del producto','Medida','Descripcion','Importe de venta sin IVA','IVA %','Precio con IVA']
+                     : ['Codigo','Nombre','Categoria','Descripcion','Unidad','Moneda','Precio sin IVA','IVA %','Precio con IVA'];
   const lines = [head.join(sep)];
-  rows.forEach(r => lines.push([r.code, r.name, r.cat, r.desc, 'Un', 'UYU', num(r.noIva), num(r.iva), num(r.withIva)].map(cell).join(sep)));
+  rows.forEach(r => lines.push((F.one
+    ? [r.code, r.cat, r.name, r.medida, r.desc, num(r.noIva), num(r.iva), num(r.withIva)]
+    : [r.code, r.name, r.cat, r.desc, 'Un', 'UYU', num(r.noIva), num(r.iva), num(r.withIva)]).map(cell).join(sep)));
   return '﻿' + lines.join('\r\n') + '\r\n';
 }
 function fvOpen(){
@@ -6924,7 +6953,7 @@ function fvRender(){
   const F = window._fv, R = F.res || { rows: [], skipped: [] };
   const b1 = 'class="btn-sm" style="background:#7f54b3;color:#fff;"', b2 = 'class="btn-sm" style="background:var(--linen-dark);border:1px solid var(--border);color:var(--espresso);"';
   const inp = 'padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:14px;';
-  const ex = R.rows.slice(0, 4).map(r => '<tr><td style="padding:2px 6px 2px 0;">'+wooEsc(r.code)+'</td><td style="padding:2px 6px;">'+wooEsc(r.name)+'</td><td style="padding:2px 0 2px 6px;text-align:right;white-space:nowrap;">'+fmt(r.noIva)+' + IVA → '+fmt(r.withIva)+'</td></tr>').join('');
+  const ex = R.rows.slice(0, 4).map(r => '<tr><td style="padding:2px 6px 2px 0;">'+wooEsc(r.code)+'</td><td style="padding:2px 6px;">'+wooEsc(r.name)+'</td><td style="padding:2px 0 2px 6px;text-align:right;white-space:nowrap;">'+fmt(r.noIva,true)+' + IVA → '+fmt(r.withIva,true)+'</td></tr>').join('');
   let h = '<div style="background:var(--cream,#fff);color:var(--espresso,#222);max-width:760px;margin:0 auto;border-radius:12px;padding:16px;">';
   h += '<div style="display:flex;justify-content:space-between;align-items:center;"><h2 style="margin:0;font-size:18px;">🧾 Exportar artículos para facturación</h2><button '+b2+' onclick="document.getElementById(\'fv-overlay\').style.display=\'none\'">✕ Cerrar</button></div>';
   h += '<p style="font-size:13px;opacity:.8;">Genera un archivo con un artículo por cada medida (código = SKU + medida), listo para adaptar a la plantilla de importación de tu aplicación.</p>';
@@ -6932,7 +6961,14 @@ function fvRender(){
   h += '<label class="mg-chk"><input type="checkbox" '+(F.incl?'checked ':'')+'onchange="fvOpt(\'incl\',this.checked)"><span>El precio de lista del catálogo <b>ya incluye IVA</b></span></label>';
   h += '<label>IVA %: <input type="number" value="'+F.iva+'" step="1" style="'+inp+'width:80px;" onchange="fvOpt(\'iva\',this.value)"></label>';
   h += '<label>Separador: <select style="'+inp+'" onchange="fvOpt(\'sep\',this.value)"><option value=";"'+(F.sep===';'?' selected':'')+'>punto y coma (Excel en español)</option><option value=","'+(F.sep===','?' selected':'')+'>coma</option></select></label>';
-  h += '<label class="mg-chk"><input type="checkbox" '+(F.desc?'checked ':'')+'onchange="fvOpt(\'desc\',this.checked)"><span>Incluir la descripción (recortada a 250 caracteres)</span></label></div>';
+  h += '<label class="mg-chk"><input type="checkbox" '+(F.desc?'checked ':'')+'onchange="fvOpt(\'desc\',this.checked)"><span>Incluir la descripción (recortada a 250 caracteres)</span></label>';
+  h += '<label class="mg-chk"><input type="checkbox" '+(F.one?'checked ':'')+'onchange="fvOpt(\'one\',this.checked)"><span><b>Un solo artículo por producto</b> (una medida; código = SKU del catálogo)</span></label>';
+  if(F.one){
+    h += '<label>Medida a publicar: <select style="'+inp+'" onchange="fvOpt(\'pick\',this.value)"><option value="first"'+(F.pick==='first'?' selected':'')+'>la primera del catálogo</option><option value="min"'+(F.pick==='min'?' selected':'')+'>la de menor precio</option><option value="max"'+(F.pick==='max'?' selected':'')+'>la de mayor precio</option></select></label>';
+    h += '<label class="mg-chk"><input type="checkbox" '+(F.mname?'checked ':'')+'onchange="fvOpt(\'mname\',this.checked)"><span>Agregar la medida al nombre (ej. APARADOR BRETAÑA 160X85X40)</span></label>';
+    h += '<label class="mg-chk"><input type="checkbox" '+(F.caps?'checked ':'')+'onchange="fvOpt(\'caps\',this.checked)"><span>Nombre en MAYÚSCULAS (como los que ya tenés en ContaMoney)</span></label>';
+  }
+  h += '</div>';
   h += '<div style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:8px;font-size:13px;"><b>'+R.rows.length+' artículos</b> listos · '+R.skipped.length+' para revisar a mano'+
     (ex?'<table style="width:100%;font-size:12px;margin-top:6px;border-collapse:collapse;">'+ex+'</table>':'')+'</div>';
   if(R.skipped.length) h += '<details style="margin-top:8px;font-size:12px;"><summary style="cursor:pointer;">Ver los '+R.skipped.length+' que no se incluyen</summary><div style="max-height:200px;overflow:auto;margin-top:4px;">'+R.skipped.map(wooEsc).join('<br>')+'</div></details>';
