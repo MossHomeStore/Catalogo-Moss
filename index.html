@@ -1643,6 +1643,14 @@ html, body{ max-width:100%; overflow-x:clip; }
         </div>
 
         <div class="setting-card">
+          <div class="setting-card-title">🔒 Costos privados</div>
+          <p style="font-size:12px;color:var(--driftwood);margin-bottom:12px;">Los costos y el multiplicador de cada producto se guardan en una colección que solo lee el administrador (moss_costs). El producto público lleva únicamente el precio de lista por madera. Migrar hace antes un respaldo, copia los costos, verifica la copia y recién después los quita de los productos públicos.</p>
+          <button class="btn-primary" onclick="migrateCostsPrivate()" style="background:var(--walnut);">🔒 Mover costos a la colección privada</button>
+          <button class="btn-sm" style="background:var(--linen-dark);border:1px solid var(--border);color:var(--espresso);margin-left:6px;" onclick="costsBackupDownload()">⬇ Respaldo JSON</button>
+          <button class="btn-sm" style="background:var(--linen-dark);border:1px solid var(--border);color:var(--espresso);margin-left:6px;" onclick="repriceAll()">↻ Recalcular precios guardados</button>
+        </div>
+
+        <div class="setting-card">
           <div class="setting-card-title">Orden por defecto del catálogo</div>
           <div class="form-group">
             <label class="form-label">Ordenar productos por</label>
@@ -2172,7 +2180,6 @@ let products   = [];
 let categories = ["Sillones","Sillas","Mesas","Dormitorio","Comedor","Biblioteca","Exterior"];
 let cfg        = {"factor":2.5,"currency":"$","matPct":40,"maderas":[{"id":"guatambu","nombre":"Guatambú","pct":0},{"id":"alamo","nombre":"Álamo","pct":-15},{"id":"cipres","nombre":"Ciprés","pct":15},{"id":"cedro","nombre":"Cedro","pct":25},{"id":"roble","nombre":"Roble","pct":35}]};
 const ADMIN_EMAILS = ['ventas@moss.uy'];
-let adminPwd = 'MossAdmin2024'; // kept for legacy, not used for auth
 let isAdmin=false,currentCat='all',editingId=null,tempImgs=[],tempMeasures=[],sortBy='name',sortDir='asc';
 let _quoteW=0,_quoteH=0,_quoteD=0; // current quote dimensions
 let filterTapizado='all',filterFotos='all',filterPrecioMin=0,filterPrecioMax=0;
@@ -2201,6 +2208,7 @@ async function save(){
       lastUpdated: window._serverTimestamp ? window._serverTimestamp() : Date.now(),
     });
     showSyncStatus('saved');
+    scheduleReprice();
   } catch(e){ console.error('Firebase save error:',e); localSave(); }
 }
 
@@ -2396,6 +2404,137 @@ async function pingSync(){
   } catch(e){ console.warn('pingSync error:', e); }
 }
 
+
+// ===== COSTOS PRIVADOS (colección moss_costs: solo lectura/escritura del administrador) =====
+// El documento público de moss_products NO lleva costos ni multiplicador; lleva el precio de lista guardado
+// por medida y por madera (m.prices). El sistema contable lee moss_costs con la cuenta de administrador.
+const COST_P_FIELDS = ['carp','lust','extra','factor','marginBackup'];
+const COST_M_FIELDS = ['carp','lust','extra','tapic'];
+window._costs = null;   // { [id]: doc } — null = todavía no cargados (modo anterior, sin separar)
+
+function hasAnyCost(p){
+  if((p.carp||0)+(p.lust||0)+(p.extra||0) > 0) return true;
+  return (p.measures||[]).some(m => (m.carp||0)+(m.lust||0)+(m.extra||0)+(m.tapic||0) > 0);
+}
+function hasPriceSource(p){ return hasAnyCost(p) || (p.measures||[]).some(m => m.price > 0); }
+// Calcula m.prices[madera] y p.prices[madera]. Devuelve false si no hay de dónde calcular (se conserva lo guardado).
+function computeStoredPrices(p){
+  if(p.sofaModelId || !hasPriceSource(p)) return false;
+  const mads = getMaderas().map(x => x.id);
+  (p.measures||[]).forEach(m => {
+    const out = {};
+    mads.forEach(id => { const v = Math.round(calcPrice(Object.assign({}, p, { prices: undefined }), Object.assign({}, m, { prices: undefined }), id) || 0); if(v > 0) out[id] = v; });
+    if(Object.keys(out).length) m.prices = out; else delete m.prices;
+  });
+  if(!(p.measures||[]).length){
+    const out = {};
+    mads.forEach(id => { const v = Math.round(calcPrice(Object.assign({}, p, { prices: undefined }), null, id) || 0); if(v > 0) out[id] = v; });
+    if(Object.keys(out).length) p.prices = out; else delete p.prices;
+  }
+  return true;
+}
+function splitCosts(p){
+  const pub = Object.assign({}, p), priv = { id: String(p.id), sku: p.sku || '', name: p.name || '', cat: p.cat || '', madera: p.madera || '' };
+  COST_P_FIELDS.forEach(k => { if(pub[k] !== undefined) priv[k] = pub[k]; delete pub[k]; });
+  const madId = (typeof p.madera === 'string' && p.madera) ? p.madera : (getMaderas()[0] && getMaderas()[0].id) || '';
+  priv.measures = (p.measures||[]).map(m => {
+    const o = { name: m.name, w: m.w, h: m.h, d: m.d };
+    COST_M_FIELDS.forEach(k => { if(m[k] !== undefined) o[k] = m[k]; });
+    o.costoTotal = (m.carp||0)+(m.lust||0)+(m.extra||0)+(m.tapic||0) || ((p.carp||0)+(p.lust||0)+(p.extra||0));
+    o.precioLista = Math.round((m.prices && m.prices[madId]) || calcPrice(p, m, madId) || 0);
+    if(m.price > 0) o.precioManual = m.price;
+    return o;
+  });
+  priv.updatedAt = Date.now();
+  pub.measures = (p.measures||[]).map(m => { const c = Object.assign({}, m); COST_M_FIELDS.forEach(k => delete c[k]); return c; });
+  return { pub, priv };
+}
+function applyCosts(list){
+  const C = window._costs; if(!C) return list;
+  list.forEach(p => {
+    const c = C[String(p.id)]; if(!c) return;
+    COST_P_FIELDS.forEach(k => { if(c[k] !== undefined) p[k] = c[k]; });
+    (p.measures||[]).forEach((m, i) => {
+      let cm = (c.measures||[])[i];
+      if(!cm || cm.name !== m.name) cm = (c.measures||[]).find(x => x.name === m.name && x.w === m.w && x.h === m.h && x.d === m.d) || cm;
+      if(cm) COST_M_FIELDS.forEach(k => { if(cm[k] !== undefined) m[k] = cm[k]; });
+    });
+  });
+  return list;
+}
+async function loadCostsAdmin(){
+  try {
+    const snap = await window._getDocs(window._collection(window._db, 'moss_costs'));
+    const map = {}; snap.forEach(d => { map[d.id] = d.data(); });
+    window._costs = map;
+    products = applyCosts(products);
+  } catch(e){
+    window._costs = null;
+    console.warn('[Costos] No se pudieron leer los costos privados:', e.code || e.message);
+    toast('⚠️ No pude leer los costos privados; sigo en modo anterior (costos dentro del producto)');
+  }
+}
+// Escribe un producto. Con costos cargados: costos → moss_costs (primero) y documento público sin costos.
+// Sin costos cargados (o sin sesión de administrador): comportamiento anterior, sin perder nada.
+async function fbSetProduct(p, opts){
+  opts = opts || {};
+  const id = String(p.id);
+  if(!isAdmin || window._costs === null){ await window._setDoc(window._doc(window._db, 'moss_products', id), stripUndefinedDeep(p)); return; }
+  computeStoredPrices(p);
+  const { pub, priv } = splitCosts(p);
+  await window._setDoc(window._doc(window._db, 'moss_costs', id), stripUndefinedDeep(priv));
+  window._costs[id] = priv;
+  if(opts.privOnly) return;
+  await window._setDoc(window._doc(window._db, 'moss_products', id), stripUndefinedDeep(pub));
+}
+// Si cambia el multiplicador general, el % de material o las maderas, hay que actualizar los precios guardados.
+let _repriceTimer = null;
+function scheduleReprice(){
+  if(!isAdmin || window._costs === null) return;
+  clearTimeout(_repriceTimer);
+  _repriceTimer = setTimeout(repriceAll, 3000);
+}
+async function repriceAll(){
+  if(!isAdmin || window._costs === null) return;
+  let n = 0;
+  for(const p of products){
+    if(p.sofaModelId || !hasPriceSource(p)) continue;
+    const before = JSON.stringify([(p.measures||[]).map(m => m.prices || null), p.prices || null]);
+    const copy = JSON.parse(JSON.stringify(p));
+    computeStoredPrices(copy);
+    const after = JSON.stringify([(copy.measures||[]).map(m => m.prices || null), copy.prices || null]);
+    if(before === after) continue;
+    try { await fbSetProduct(copy); const i = products.findIndex(x => String(x.id) === String(p.id)); if(i > -1) products[i] = copy; n++; }
+    catch(e){ console.warn('[Reprice]', p.name, e.message); }
+  }
+  if(n){ toast('Precios guardados actualizados en ' + n + ' productos'); try{ renderGrid(); }catch(e){} }
+}
+async function costsBackupDownload(){
+  const blob = new Blob([JSON.stringify(products, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = 'moss-productos-respaldo-' + new Date().toISOString().slice(0,10) + '.json';
+  document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+async function migrateCostsPrivate(){
+  if(!isAdmin){ toast('Iniciá sesión como administrador'); return; }
+  if(window._costs === null){ await loadCostsAdmin(); if(window._costs === null){ toast('No puedo leer moss_costs: revisá las reglas de Firestore antes de migrar'); return; } }
+  const todo = products.slice();
+  if(!confirm('Se va a: 1) descargar un respaldo de ' + todo.length + ' productos, 2) copiar los costos a la colección privada moss_costs y verificarla, 3) recién entonces quitar los costos de los productos públicos y guardar los precios de lista por madera.\n\n¿Continuar?')) return;
+  await costsBackupDownload();
+  toast('Paso 1/3: copiando costos a moss_costs…');
+  let done = 0;
+  for(const p of todo){ await fbSetProduct(p, { privOnly: true }); done++; }
+  const snap = await window._getDocs(window._collection(window._db, 'moss_costs'));
+  const ids = new Set(); snap.forEach(d => ids.add(d.id));
+  const missing = todo.filter(p => !ids.has(String(p.id)));
+  if(missing.length){ toast('⚠️ Faltan ' + missing.length + ' productos en moss_costs; no toqué los productos públicos'); return; }
+  toast('Paso 2/3: verificado (' + ids.size + ' documentos). Quitando costos de los productos públicos…');
+  done = 0;
+  for(const p of todo){ await fbSetProduct(p); done++; }
+  toast('✅ Listo: ' + done + ' productos migrados. Los costos ahora solo están en moss_costs.');
+  try{ renderGrid(); renderAdmin(); }catch(e){}
+}
+
 async function saveProduct_fb(p){
   if(!window._fbReady){ console.warn('[FB] Not ready'); return; }
   try {
@@ -2406,7 +2545,7 @@ async function saveProduct_fb(p){
     mergeImagesWeb(pToSave, imageUrls);
 
     const docRef = window._doc(window._db, 'moss_products', String(p.id));
-    await window._setDoc(docRef, pToSave);
+    await fbSetProduct(pToSave);
 
     // Update local product with Storage URLs
     const idx = products.findIndex(x => String(x.id) === String(p.id));
@@ -2425,6 +2564,7 @@ async function deleteProduct_fb(id){
   if(!window._fbReady) return;
   try {
     await window._deleteDoc(window._doc(window._db,'moss_products', String(id)));
+    try{ await window._deleteDoc(window._doc(window._db,'moss_costs', String(id))); if(window._costs) delete window._costs[String(id)]; }catch(e){}
   } catch(e){ console.error('Firebase delete error:',e); }
 }
 
@@ -2451,6 +2591,7 @@ async function loadAdminData(){
     const provSofasSnap = await window._getDocs(window._collection(window._db,'sf_prov_sofas'));
     sfProvSofas=[];provSofasSnap.forEach(d=>sfProvSofas.push({id:d.id,...d.data()}));
   } catch(e){ console.warn('[Admin] No se pudieron cargar proveedores:', e); }
+  await loadCostsAdmin();
 }
 
 async function loadFromFirebase(){
@@ -2463,14 +2604,13 @@ async function loadFromFirebase(){
       const data = d.data();
       if(data.categories) categories = JSON.parse(data.categories);
       if(data.cfg) cfg = JSON.parse(data.cfg);
-      if(data.pwd) adminPwd = data.pwd;
     });
     // Load products
     const prodSnap = await window._getDocs(window._collection(window._db,'moss_products'));
     const fbProducts = [];
     prodSnap.forEach(d => fbProducts.push(d.data()));
     if(fbProducts.length > 0){
-      products = fbProducts;
+      products = applyCosts(fbProducts);
     } else {
       console.warn('[Firebase] Loaded 0 products from Firebase');
     }
@@ -2521,7 +2661,7 @@ function startRealtimeSync(){
       snap.forEach(d => updated.push(d.data()));
       if(updated.length > 0 && updated.length !== products.length){
         console.log('[Sync] Poll found change:', products.length, '→', updated.length, 'products');
-        products = updated;
+        products = applyCosts(updated);
         lastProductCount = updated.length;
         renderGrid(document.getElementById('search-input').value||'');
         renderCats();
@@ -2533,7 +2673,7 @@ function startRealtimeSync(){
         const newNames = updated.map(p=>p.name).sort().join(',');
         if(currentNames !== newNames){
           console.log('[Sync] Poll found updated products');
-          products = updated;
+          products = applyCosts(updated);
           lastProductCount = updated.length;
           renderGrid(document.getElementById('search-input').value||'');
           renderCats();
@@ -2560,7 +2700,7 @@ function startRealtimeSync(){
             updated.map(p=>p.name).sort().join(',') !== products.map(p=>p.name).sort().join(',');
           if(changed){
             console.log('[Sync] onSnapshot update:', updated.length, 'products');
-            products = updated;
+            products = applyCosts(updated);
             lastProductCount = updated.length;
             renderGrid(document.getElementById('search-input').value||'');
             renderCats();
@@ -2585,7 +2725,7 @@ async function reloadProducts(){
     snap.forEach(d => updated.push(d.data()));
     console.log('[Sync] reloadProducts:', updated.length, 'products');
     if(updated.length > 0){
-      products = updated;
+      products = applyCosts(updated);
       lastProductCount = updated.length;
       renderGrid(document.getElementById('search-input').value||'');
       renderCats();
@@ -2613,6 +2753,13 @@ function calcPrice(p, measure, maderaOverride){
     : (document.getElementById('qm-madera')?.value || p.madera || getMaderas()[0]?.id || '');
   const maderaFactor = calcMaderaFactor(maderaId);
   const matPct = (cfg.matPct||40) / 100;
+  // Vista pública: los costos son privados (moss_costs); se usa el precio guardado por madera.
+  if(m && !(m.price > 0) && m.prices && !(((m.carp||0)+(m.lust||0)+(m.extra||0)+(m.tapic||0)) > 0) && !(((p.carp||0)+(p.lust||0)+(p.extra||0)) > 0)){
+    const sv = m.prices[maderaId];
+    if(sv != null) return sv;
+    const first = Object.keys(m.prices)[0];
+    return first != null ? m.prices[first] : 0;
+  }
   // Manual price set → adjust by madera on the carp portion only
   if(m && m.price && m.price > 0){
     const adjusted = m.price * maderaFactor; // maderaFactor ya incluye el % de material (antes se aplicaba dos veces)
@@ -2628,6 +2775,7 @@ function calcPrice(p, measure, maderaOverride){
   }
   // Fallback: product-level costs
   const cost = (p.carp||0)+(p.lust||0)+(p.extra||0);
+  if(!(cost > 0) && p.prices){ const pv = p.prices[maderaId]; if(pv != null) return pv; const f0 = Object.keys(p.prices)[0]; return f0 != null ? p.prices[f0] : 0; }
   return cost > 0 ? roundTo90(cost * (p.factor||cfg.factor)) : 0;
 }
 function roundTo90(n){
@@ -3844,7 +3992,7 @@ async function migrateImagesToStorage(){
 
       // Update product in Firestore with new URLs
       const pUpdated = Object.assign({}, p, { images: newUrls });
-      await window._setDoc(window._doc(window._db, 'moss_products', String(p.id)), pUpdated);
+      await fbSetProduct(pUpdated);
 
       // Update local product array
       const idx = products.findIndex(x => String(x.id) === String(p.id));
@@ -3896,7 +4044,7 @@ function renameCat(i,newName){
   products.forEach(async p=>{
     if(p.cat===oldName){
       p.cat=newName;
-      await window._setDoc(window._doc(window._db,'moss_products',p.id),p);
+      await fbSetProduct(p);
     }
   });
   save();renderCats();renderSettings();toast('Categoría renombrada a "'+newName+'"');
@@ -6079,10 +6227,10 @@ async function sofaSyncCore(sofasList, sofaCat){
       images: (ex && ex.images) || [],
       measures: [], upholstery: true, madera: false, carp: 0, lust: 0, extra: 0
     });
-    await window._setDoc(window._doc(window._db,'moss_products',pid), stripUndefinedDeep(data));
+    await fbSetProduct(data);
     if(ex) actualizados++; else nuevos++;
   }
-  for(const did of orphans){ await window._deleteDoc(window._doc(window._db,'moss_products',did)); }
+  for(const did of orphans){ await window._deleteDoc(window._doc(window._db,'moss_products',did)); try{ await window._deleteDoc(window._doc(window._db,'moss_costs',did)); if(window._costs) delete window._costs[String(did)]; }catch(e){} }
   return { nuevos, actualizados, quitados: orphans.length };
 }
 
@@ -6161,7 +6309,7 @@ async function spmGuardar(){
   mergeImagesWeb(p, imgs);
   p.images = imgs;
   p.desc = document.getElementById('spm-desc').value.trim();
-  await window._setDoc(window._doc(window._db,'moss_products',String(_spmId)), stripUndefinedDeep(p));
+  await fbSetProduct(p);
   closeModal('sofa-product-modal');
   renderGrid();
   try{ renderAdmin(); }catch(e){}   // (antes llamaba a renderCatalog(), que no existe)
@@ -6887,11 +7035,16 @@ async function mgUndo(){
 // ═════════════════════════════════════════════════════════════════════════════
 // Exportar artículos para la aplicación de facturación (un artículo por cada medida)
 // ═════════════════════════════════════════════════════════════════════════════
-window._fv = { incl: true, iva: 22, sep: ';', desc: true, one: true, pick: 'first', caps: true, mname: true, res: null };
+window._fv = { incl: true, iva: 22, sep: ';', desc: true, one: true, pick: 'first', caps: true, mname: true, onlyNew: true, res: null };
+function fvLoaded(){ try{ return new Set(JSON.parse(localStorage.getItem('moss_fv_loaded')||'[]')); }catch(e){ return new Set(); } }
+function fvSaveLoaded(set){ try{ localStorage.setItem('moss_fv_loaded', JSON.stringify([...set])); }catch(e){ toast('No pude guardar la lista en este navegador'); } }
+function fvMarkLoaded(){ const R = window._fv.res; if(!R || !R.rows.length) return; if(!confirm('¿Marcar estos '+R.rows.length+' artículos como ya cargados en ContaMoney? No volverán a salir en el archivo.')) return; const L = fvLoaded(); R.rows.forEach(r => L.add(r.code)); fvSaveLoaded(L); window._fv.res = fvBuild(); fvRender(); toast('Marcados como cargados'); }
+function fvResetLoaded(){ if(!confirm('¿Borrar la lista de artículos marcados como cargados? Volverán a salir todos en el archivo.')) return; fvSaveLoaded(new Set()); window._fv.res = fvBuild(); fvRender(); }
 
 function fvSlug(t){ return String(t||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,''); }
 function fvBuild(){
   const F = window._fv, rows = [], skipped = [], seen = {};
+  const loaded = (F.one && F.onlyNew) ? fvLoaded() : new Set(); let hidden = 0;
   const iva = Number(F.iva) || 0;
   const sorted = products.slice().sort((a,b)=>String(a.cat||'').localeCompare(String(b.cat||''),'es') || String(a.name).localeCompare(String(b.name),'es'));
   sorted.forEach(p => {
@@ -6916,6 +7069,7 @@ function fvBuild(){
       let code = F.one ? sku : sku + '-' + (fvSlug(dimTxt) || fvSlug(m.name) || '1');
       if(seen[code]){ let n = 2; while(seen[code + '-' + n]) n++; code = code + '-' + n; }
       seen[code] = 1;
+      if(loaded.has(code)){ hidden++; return; }
       const withIva = F.incl ? listPrice : Math.round(listPrice * (1 + iva/100));
       const noIva = F.incl ? Math.round(listPrice / (1 + iva/100) * 100) / 100 : listPrice;
       let nm = F.one ? (p.name + (F.mname && dimTxt ? ' ' + dimTxt : '')).replace(/\s+/g,' ').trim()
@@ -6927,7 +7081,7 @@ function fvBuild(){
       });
     });
   });
-  return { rows, skipped };
+  return { rows, skipped, hidden };
 }
 function plainTextFv(h){ return String(h||'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ').trim().slice(0, 250); }
 function fvCsv(rows){
@@ -6968,11 +7122,14 @@ function fvRender(){
     h += '<label class="mg-chk"><input type="checkbox" '+(F.mname?'checked ':'')+'onchange="fvOpt(\'mname\',this.checked)"><span>Agregar la medida al nombre (ej. APARADOR BRETAÑA 160X85X40)</span></label>';
     h += '<label class="mg-chk"><input type="checkbox" '+(F.caps?'checked ':'')+'onchange="fvOpt(\'caps\',this.checked)"><span>Nombre en MAYÚSCULAS (como los que ya tenés en ContaMoney)</span></label>';
   }
+  if(F.one){
+    h += '<label class="mg-chk"><input type="checkbox" '+(F.onlyNew?'checked ':'')+'onchange="fvOpt(\'onlyNew\',this.checked)"><span><b>Solo los que todavía no cargué en ContaMoney</b> ('+fvLoaded().size+' marcados como cargados) <a href="#" onclick="fvResetLoaded();return false;" style="font-size:11px;">borrar lista</a></span></label>';
+  }
   h += '</div>';
-  h += '<div style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:8px;font-size:13px;"><b>'+R.rows.length+' artículos</b> listos · '+R.skipped.length+' para revisar a mano'+
+  h += '<div style="margin-top:10px;padding:10px;border:1px solid var(--border);border-radius:8px;font-size:13px;"><b>'+R.rows.length+' artículos</b> listos · '+(R.hidden?R.hidden+' ya cargados (ocultos) · ':'')+R.skipped.length+' para revisar a mano'+
     (ex?'<table style="width:100%;font-size:12px;margin-top:6px;border-collapse:collapse;">'+ex+'</table>':'')+'</div>';
   if(R.skipped.length) h += '<details style="margin-top:8px;font-size:12px;"><summary style="cursor:pointer;">Ver los '+R.skipped.length+' que no se incluyen</summary><div style="max-height:200px;overflow:auto;margin-top:4px;">'+R.skipped.map(wooEsc).join('<br>')+'</div></details>';
-  h += '<div style="margin-top:12px;"><button '+b1+' onclick="fvDownload()"'+(R.rows.length?'':' disabled')+'>⬇ Descargar archivo CSV</button></div></div>';
+  h += '<div style="margin-top:12px;"><button '+b1+' onclick="fvDownload()"'+(R.rows.length?'':' disabled')+'>⬇ Descargar archivo CSV</button>'+(F.one&&R.rows.length?' <button '+b2+' onclick="fvMarkLoaded()">✔ Ya los cargué en ContaMoney</button>':'')+'</div></div>';
   o.innerHTML = h;
 }
 function fvDownload(){
