@@ -1843,12 +1843,16 @@ html, body{ max-width:100%; overflow-x:clip; }
           <button id="btn-download-png" style="display:none;"></button>
         </div>
 
-        <div style="margin-top:10px;">
+        <div id="qm-sofa-cta" style="display:none;margin-top:12px;">
+          <a id="qm-sofa-cta-link" href="#" target="_blank" rel="noopener" class="btn-primary" style="display:block;text-align:center;text-decoration:none;background:#25D366;color:#fff;border:none;padding:12px;border-radius:8px;font-size:15px;">💬 Cotizar este sofá por WhatsApp</a>
+          <div style="font-size:12px;color:var(--driftwood);text-align:center;margin-top:8px;">Elegís la tela, el largo y si lo querés esquinero o con isla, y te pasamos el precio.</div>
+        </div>
+        <div id="qm-order-wrap" style="margin-top:10px;">
           <button class="btn-primary" style="width:100%;background:#25D366;color:#fff;border:none;padding:12px;border-radius:8px;font-size:15px;cursor:pointer;" onclick="openOrderModal('wood')">🛒 Hacer pedido</button>
         </div>
         <div class="flex-end" style="margin-top:10px;">
           <button class="btn-secondary" onclick="closeModal('quote-modal')">Cerrar</button>
-          <button class="btn-primary" onclick="copyQuoteTxt()">📋 Copiar</button>
+          <button class="btn-primary" id="qm-copy-btn" onclick="copyQuoteTxt()">📋 Copiar</button>
         </div>
       </div>
     </div>
@@ -3671,8 +3675,6 @@ function openQuote(id){
   document.getElementById('qm-title').textContent=p.name;
   document.getElementById('qm-cat-label').textContent=p.cat+(p.upholstery?' · Con tapizado':'');
   document.getElementById('qm-sub').textContent=(p.sku?p.sku:'')+(p.sofaModelId?(p.sku?' · ':'')+'Otras telas, esquinero o isla: consultanos':'');
-  // Sofás para el público: solo medidas de la ficha (el cotizador a medida es del equipo)
-  { const ct=document.querySelector('#quote-modal .tab-btn[data-tab="custom"]'); if(ct) ct.style.display=(p.sofaModelId && !isAdmin && !isTeam)?'none':''; }
   // Madera selector
   const maderas=getMaderas();
   const qmMaderaWrap=document.getElementById('qm-madera-wrap');
@@ -3705,10 +3707,26 @@ function openQuote(id){
   _quoteW=0; _quoteH=0; _quoteD=0;
   window._lastSelectedMeasure=null;
   switchQuoteTab('preset');
+  qmSofaPublicView(!!(p.sofaModelId && !isAdmin && !isTeam), p);
   document.getElementById('quote-modal').classList.add('open');
   window._scrollY = window.scrollY;
   document.body.style.top = '-' + window._scrollY + 'px';
   document.body.classList.add('modal-open');
+}
+// Sofás para el público: fotos ampliables y botón de consulta por WhatsApp (el precio se cotiza con el equipo).
+function qmSofaPublicView(on, p){
+  const m = document.getElementById('quote-modal'); if(!m) return;
+  const ts = m.querySelector('.tab-switch'); if(ts) ts.style.display = on ? 'none' : '';
+  const mw = document.getElementById('qm-madera-wrap'); if(on && mw) mw.style.display = 'none';
+  if(on){ ['qt-preset','qt-custom'].forEach(id=>{ const e=document.getElementById(id); if(e) e.style.display='none'; }); }
+  const cta = document.getElementById('qm-sofa-cta'), ord = document.getElementById('qm-order-wrap');
+  const cp = document.getElementById('qm-copy-btn'); if(cp) cp.style.display = on ? 'none' : '';
+  if(cta) cta.style.display = on ? 'block' : 'none';
+  if(ord) ord.style.display = on ? 'none' : '';
+  if(on && p){
+    const a = document.getElementById('qm-sofa-cta-link');
+    if(a) a.href = 'https://wa.me/59899062020?text=' + encodeURIComponent('Hola! Quiero cotizar el sofá ' + p.name + (p.sku ? ' (código ' + p.sku + ')' : '') + '. ¿Me pasan precio y opciones de tela?');
+  }
 }
 function qmSetImg(i){
   const imgWrap=document.getElementById('qm-img-main');
