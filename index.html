@@ -1640,6 +1640,10 @@ html, body{ max-width:100%; overflow-x:clip; }
           <button class="btn-primary" onclick="syncSofasToProducts()" style="background:var(--walnut);">
             🛋️ Sincronizar sofás al catálogo
           </button>
+          <button class="btn-primary" onclick="refreshSofaPublicPrices()" style="background:var(--walnut);margin-top:8px;">
+            ↻ Actualizar cotizador público de sofás
+          </button>
+          <div class="form-hint" style="margin-top:6px;">Los visitantes cotizan el sofá (tela, medidas, esquinero, isla) con estos datos, que llevan solo precios de venta. Actualizalo cuando cambie el dólar, una tela, un modelo o el multiplicador.</div>
         </div>
 
         <div class="setting-card">
@@ -1844,8 +1848,8 @@ html, body{ max-width:100%; overflow-x:clip; }
         </div>
 
         <div id="qm-sofa-cta" style="display:none;margin-top:12px;">
-          <a id="qm-sofa-cta-link" href="#" target="_blank" rel="noopener" class="btn-primary" style="display:block;text-align:center;text-decoration:none;background:#25D366;color:#fff;border:none;padding:12px;border-radius:8px;font-size:15px;">💬 Cotizar este sofá por WhatsApp</a>
-          <div style="font-size:12px;color:var(--driftwood);text-align:center;margin-top:8px;">Elegís la tela, el largo y si lo querés esquinero o con isla, y te pasamos el precio.</div>
+          <a id="qm-sofa-cta-link" href="#" target="_blank" rel="noopener" class="btn-primary" style="display:block;text-align:center;text-decoration:none;background:#25D366;color:#fff;border:none;padding:12px;border-radius:8px;font-size:15px;">💬 Enviar consulta por WhatsApp</a>
+          <div style="font-size:12px;color:var(--driftwood);text-align:center;margin-top:8px;">Para otro largo, esquinero o con isla: consultanos y te pasamos el precio.</div>
         </div>
         <div id="qm-order-wrap" style="margin-top:10px;">
           <button class="btn-primary" style="width:100%;background:#25D366;color:#fff;border:none;padding:12px;border-radius:8px;font-size:15px;cursor:pointer;" onclick="openOrderModal('wood')">🛒 Hacer pedido</button>
@@ -2626,6 +2630,7 @@ function showSyncStatus(state){
 function cfgOk(){ return !window._cfgSplit || !!window._cfgPriv; }
 async function loadTeamData(){
   if(!window._fbReady) return;
+  window._sfPubMode = false;
   try {
     const sSnap = await window._getDocs(window._collection(window._db,'sf_sofas'));
     sfSofas=[]; sSnap.forEach(d=>sfSofas.push({id:d.id,...d.data()}));
@@ -3665,7 +3670,7 @@ function saveProduct(){
 }
 function openQuote(id){
   const _pCheck=products.find(x=>String(x.id)===String(id));
-  if(_pCheck && _pCheck.sofaModelId && (isAdmin || isTeam)){
+  if(_pCheck && _pCheck.sofaModelId && (isAdmin || isTeam || _pCheck.sofaPub)){
     openSofaQuote(_pCheck.sofaModelId);
     return;
   }
@@ -5810,12 +5815,19 @@ function sqmSetImg(i){
   });
 }
 function openSofaQuote(sofaId){
-  // Los sofás se cotizan solo con sesión de equipo o administración; el cliente va por WhatsApp.
+  // Visitante: cotiza con los datos públicos del sofá (ya en precios de venta). Sin datos, va por WhatsApp.
+  window._sfPubMode = false;
   if(!isAdmin && !isTeam){
     const sp = products.find(x=>x.sofaModelId===sofaId);
-    toast('Los sofás se cotizan a medida: te abrimos WhatsApp para ayudarte');
-    try{ window.open('https://wa.me/59899062020?text='+encodeURIComponent('Hola! Quiero cotizar el sofá'+(sp?' '+sp.name:'')+(sp&&sp.sku?' (código '+sp.sku+')':'')), '_blank'); }catch(e){}
-    return;
+    if(!(sp && sp.sofaPub && sp.sofaPub.sofa && sp.sofaPub.telas && sp.sofaPub.telas.length)){
+      toast('Los sofás se cotizan a medida: te abrimos WhatsApp para ayudarte');
+      try{ window.open('https://wa.me/59899062020?text='+encodeURIComponent('Hola! Quiero cotizar el sofá'+(sp?' '+sp.name:'')+(sp&&sp.sku?' (código '+sp.sku+')':'')), '_blank'); }catch(e){}
+      return;
+    }
+    window._sfPubMode = true;
+    sfSofas = [Object.assign({ id: sofaId, nombre: sp.name, factor: 1 }, sp.sofaPub.sofa)];
+    sfTelas = sp.sofaPub.telas.map(t => ({ id: t.id, nombre: t.nombre, ancho: t.ancho, precio: t.precio }));
+    sfProvTelas = [];
   }
   // Find sofa model by id in sfSofas (loaded from Firestore)
   const sofa = sfSofas.find(x=>x.id===sofaId);
@@ -5866,7 +5878,7 @@ function openSofaQuote(sofaId){
     }).join('');
 
   // TC from global config
-  document.getElementById('sqm-tc').value=sfTc();
+  document.getElementById('sqm-tc').value = window._sfPubMode ? 1 : sfTc();
 
   // El tipo de cambio solo se muestra/edita si hay un admin logueado
   document.getElementById('sqm-tc-row').style.display = isAdmin ? 'flex' : 'none';
@@ -6337,6 +6349,7 @@ async function sofaSyncCore(sofasList, sofaCat){
       images: (ex && ex.images) || [],
       measures: [], upholstery: true, madera: false, carp: 0, lust: 0, extra: 0
     });
+    try { const q = buildSofaPub(sofa, sfTelas, sfTc()); if(q) data.sofaPub = q; } catch(e){ console.warn('[Sofás] sofaPub', e.message); }
     await fbSetProduct(data);
     if(ex) actualizados++; else nuevos++;
   }
@@ -7479,6 +7492,45 @@ async function reelsAnalizarAhora(){
 // (precio por largo + tela × dólar) × factor, sin funda, redondeado a X900.
 // ═════════════════════════════════════════════════════════════════════════════
 const SOFA_WEB_LARGOS = [160, 180, 200, 220];
+// Datos para que el visitante cotice un sofá (tela, largo, esquinero, isla) sin ver costos:
+// todo viene ya multiplicado por el multiplicador y por el dólar, o sea en PRECIOS DE VENTA, no en costos.
+//   sofa.precioRef = multiplicador × precio de referencia;  telas[].precio = multiplicador × USD/m × dólar.
+// Con el multiplicador en 1 y el dólar en 1, el cotizador da exactamente el mismo precio que con los datos reales.
+function buildSofaPub(sofa, telas, tc){
+  if(!(sofa && sofa.precioRef > 0 && sofa.largoRef > 0 && sofa.telaRef > 0)) return null;
+  const f = (sofa.factor && sofa.factor > 0) ? sofa.factor : (cfg.factor || 2);
+  const tl = [];
+  (telas || []).forEach(t => {
+    if(!(t && t.precio > 0)) return;
+    tl.push({ id: t.id, nombre: t.nombre, ancho: parseFloat(t.ancho) || 1, precio: t.precio * tc * f });
+  });
+  if(!tl.length) return null;
+  tl.sort((a,b) => String(a.nombre||'').localeCompare(String(b.nombre||''), 'es'));
+  const o = { largoRef: sofa.largoRef, precioRef: sofa.precioRef * f, telaRef: sofa.telaRef, anchoRef: parseFloat(sofa.anchoRef) || 1 };
+  if(sofa.islaLargoRef && sofa.islaPrecioRef && sofa.islaTelaRef){
+    o.islaLargoRef = sofa.islaLargoRef; o.islaPrecioRef = sofa.islaPrecioRef * f; o.islaTelaRef = sofa.islaTelaRef;
+  }
+  return { sofa: o, telas: tl, at: Date.now() };
+}
+async function refreshSofaPublicPrices(){
+  if(!isAdmin){ toast('Iniciá sesión como administrador'); return; }
+  if(!cfgOk()){ toast('⚠️ No pude leer el multiplicador privado: recargá la página'); return; }
+  if(!sfSofas.length || !sfTelas.length) await loadTeamData();
+  const list = products.filter(x => x.sofaModelId);
+  if(!list.length){ toast('No hay sofás en el catálogo: primero sincronizalos'); return; }
+  const tc = sfTc();
+  if(!confirm('Se van a actualizar los datos de cotización pública de ' + list.length + ' sofás (tela, medidas, esquinero e isla) con el dólar de la pantalla de Sofás: 1 USD = $' + tc + '.\n\nSi no es el de hoy, cancelá y corregilo primero.\n\n¿Continuar?')) return;
+  let n = 0, sin = [];
+  for(const pr of list){
+    const sofa = sfSofas.find(x => x.id === pr.sofaModelId);
+    const q = sofa ? buildSofaPub(sofa, sfTelas, tc) : null;
+    if(!q){ sin.push(pr.name); continue; }
+    const copy = Object.assign({}, pr, { sofaPub: q, sofaQuote: undefined });
+    try { await fbSetProduct(copy); const i = products.findIndex(x => String(x.id) === String(pr.id)); if(i > -1) products[i] = copy; n++; }
+    catch(e){ console.warn('[Sofás]', pr.name, e.message); sin.push(pr.name); }
+  }
+  toast('✓ Precios públicos actualizados en ' + n + ' sofás' + (sin.length ? ' · sin datos: ' + sin.join(', ') : ''));
+}
 function sofaWebInfo(p){
   const sofa = sfSofas.find(x => x.id === p.sofaModelId);
   if(!sofa) throw new Error('No se encontró el modelo de sofá de "' + (p.name || '') + '"');
